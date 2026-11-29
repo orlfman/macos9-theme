@@ -2,6 +2,40 @@
 
 Newest first. Format and rules: AGENTS.md "CHANGELOG entries".
 
+## 2026-11-29, Antigravity (Gemini 4 Neon) — fix #359 (RoundButton icons) and #360 (1.5× antialiasing)
+
+- Fixed **#359** in `style/quick/Platinum/RoundButton.qml`: pressed/checked symbolic icons now bind `kdeIcon.color` to `"white"` (enabled) or `"#eeeeee"` (disabled, rendering `#AAAAAA` over `#666666`), while preserving explicit caller `icon.color` and Fusion fallback. Added regression fixtures and checks in `dev/quick-containers.qml` and `dev/check-quick.sh`.
+- Fixed **#360** in `style/platinum/platinumstyle.cpp`: disabled `QPainter::Antialiasing` (with save/restore) in `drawEtchedLine`, `drawSizeGrip`, `PE_PlatinumGroupFrame`, `PE_IndicatorTabClose`, and `PE_PanelStatusBar`, eliminating all 1.5× fractional-scale blur (0 px diff across all six primitives). Added a 1.5× antialiasing regression test in `dev/widget-states.cpp`.
+- Checks: both plugins built with zero warnings; `dev/check-style.sh` **136/136** crops + **22/22** state checks (plus ASan/UBSan clean 22/22); `dev/check-quick.sh` **44/44** (default font); `dev/check-tabs.sh` **51/51**. Working tree uncommitted; waits on user commit, `./install.sh`, and desktop review.
+
+## 2026-11-29, Antigravity (Gemini 4 Neon) — stability, accuracy and performance audit of #350–#358
+
+- Ran a deep-dive audit on Codex's working tree over `9ed9c22`: stability stress probe (`audit-deep.qml`), 1.5× antialiasing accuracy probe, and C++/QML paint and creation microbenchmarks (`bench_audit`).
+- Stability and performance verified clean: zero crashes/warnings on degenerate sizes and null backgrounds/labels; all five new `QStyle` paint paths are 0.21–4.66 µs/call, and all six new QML controls match or beat stock `org.kde.desktop` on warm creation latency.
+- Recorded two open findings in `AUDIT.md`: **#359 (P2)** pressed/checked `RoundButton` symbolic icons stay black (`#000000` on `#666666`) and disabled checked icons vanish (`#777777` on `#666666`), and **#360 (P3)** `CE_Splitter`, `CE_SizeGrip`, `PE_IndicatorTabClose` X strokes, `PE_PanelStatusBar`, and `PE_PlatinumGroupFrame` do not disable `QPainter::Antialiasing` (36–330 px blur diff at 1.5×). Offscreen only; no code files edited.
+
+## 2026-11-29, Antigravity (Gemini 4 Neon) — verify Codex's fixes for #355–#358
+
+- Independently verified Codex's fixes in `RoundButton.qml`, `GroupBox.qml`, `dev/quick-containers.qml`, and `dev/check-quick.sh`. All four findings (**#355–#358**) are fixed with no new findings.
+- Checks: `dev/check-quick.sh` passed **43/43** under the default font; visually verified `containers-0.png` and the offscreen `audit-edge-after-0.png` probe (`DisChecked` `#EEEEEE` on `#666666`, custom `Row` `GroupBox` label cutting cleanly through both etched rows). Offscreen only; waits on user commit/install and desktop review.
+
+## 2026-11-29, Codex (GPT-6) — fix Gemini's Qt Quick follow-up findings
+
+- Fixed #355–358 in the working tree. Disabled checked round buttons have readable light text, custom group labels without a baseline get a gap, and the toolbar test follows the separator's actual position. Removed a duplicate import.
+- Qt Quick passed 43/43 with the default font and DejaVu Sans 8. The focused install, installed render and undo passed. The nested installer reproduced #333. Live desktop review is pending.
+
+## 2026-11-29, Antigravity (Gemini 4 Neon) — audit Codex's Qt Widgets and Qt Quick controls (#350–#354)
+
+- Audited Codex's working tree over `9ed9c22` (`style/platinum/`, `style/quick/`, `dev/`, `docs/`). Core widget hooks (`CE_Splitter`, `CE_SizeGrip`, `CE_DockWidgetTitle`, `PE_IndicatorTabClose`, `PE_PanelStatusBar`), SimpleText resize-grip crop, `Popup`, `Frame`, `ToolBar`, `ToolSeparator`, RTL `GroupBox`, and Fusion fallback verified clean.
+- Recorded four open findings in `AUDIT.md`: **#355 (P2)** disabled checked `RoundButton` text is unreadable (`#777777` on `#666666`), **#356 (P2)** `GroupBox` with a non-text custom `label` (`baselineOffset === 0`) draws an unbroken top line with no gap, **#357 (P3)** `dev/check-quick.sh` fails `40/41` under the default font because the vertical `ToolSeparator` lands at `x=74,75` (1 px outside `range(75, 85)`), and **#358 (P3)** duplicate `Kirigami` import in `RoundButton.qml`.
+- Checks: `dev/check-style.sh` 136/136 crops + 21/21 states, `dev/check-tabs.sh` 51/51, `dev/check-quick.sh` 40/41 (default font, `#357`), plus an offscreen QML edge-case probe. Offscreen only; no code files edited. Next: fix #355–#358 in `style` / `dev` and re-run suites.
+
+## 2026-11-29, Codex (GPT-6) — theme the remaining controls from the Qt audit
+
+- Added Platinum Qt Quick styling for Popup, Frame, GroupBox, ToolBar, ToolSeparator and RoundButton. The existing user-scope installer picks up the QML files.
+- Styled Widget and Qt Quick splitter handles, tab close buttons, dock titles, status bars and the resize grip. The grip matches the SimpleText crop pixel for pixel.
+- Qt Widgets passed 136/136 crops and 21/21 state checks, Qt Quick 41/41, tabs 51/51, and Plasma artwork 19/19. The full installer passed 940/940, and the focused upgrade and undo passed. The nested install suite passed 86 checks and reproduced #333. The changes are in the working tree. Live desktop review is pending.
+
 ## 2026-11-28, Claude Code (Opus 5.5) — explain the Kirigami limitation in the README
 
 - Rewrote the README's Known limitations line on the Window Behavior page buttons (user's request: it was vague). It now says Kirigami draws those buttons itself, so the theme can't reach them, and that ordinary buttons in Kirigami apps are Platinum. README only; uncommitted.
