@@ -2,6 +2,46 @@
 
 Newest first. Format and rules: AGENTS.md "CHANGELOG entries".
 
+## 2026-11-29, Codex (GPT-6) — verify centered switches in Lutris Accounts
+
+Re-ran the header-bar suite (231/231) and measured the real Accounts switch at 10, 11 and 20 pt in nested Wayland. The switch lines up with the label, with the accepted softness at odd heights. Recorded the evidence in `AUDIT.md`. Live desktop review is pending.
+
+## 2026-11-29, Claude Code (Opus 5.5) — center GTK 3 switches again (#369)
+
+At the user's request, `gtk/Platinum/gtk-3.0/gtk.css` centers the switch sprite vertically again, keeping the start-edge horizontal placement and Codex's README wording. The tall-row tests in `dev/gtk3-headerbar-stripes.py` now expect centering: exact at even heights, centered with a half-pixel soft edge at odd heights. A new Lutris Accounts row is checked against a GtkCheckButton. The odd-height softness is documented in README "Known limitations", `docs/FINDINGS.md` and `docs/DEVELOPMENT.md`. Results: header bar 231/231, core 47/47 Broadway and 51/51 nested Plasma, batch 1 38/38, batch 2 63/63. Uncommitted and not installed. Next: the user commits, runs `./install.sh`, and looks at Lutris Preferences (Global options, Accounts).
+
+## 2026-11-29, Claude Code (Opus 5.5) — verify Codex's #367 and #368 fixes
+
+Audit only. All GTK 3 suites reproduce Codex's results: header bar 227/227, core 47/47 Broadway and 51/51 nested Plasma, batch 1 38/38, batch 2 63/63. Verified #368. #367 is sharp as stated, but it leaves the check box high in fill-height rows. Opened #369, which needs the user's choice between top-anchored (sharp) and centered (aligned, half a pixel soft at odd heights). No theme or test files changed.
+
+## 2026-11-29, Codex (GPT-6) — fix GTK 3 switch blur and README wording
+
+Fixed #367 by anchoring the sprite on whole pixels at the top of filled-height GTK 3 switches. The installed Lutris Accounts switch matched the sprite at 1× and 2×. The header bar fixture passed 227/227, including 32 new filled-height checks that failed with the previous CSS. The other GTK 3 suites passed 199/199. Fixed #368 by describing the app's current value in the README. Working tree changes await live desktop review.
+
+## 2026-11-29, Codex (GPT-6) — verify the GTK 3 stripe and switch follow-up
+
+Verified #363 and the horizontal part of #365 in the working tree. The installed Lutris Global options bar kept its natural height and sharp stripes at 10, 18 and 20 pt. The accepted switch behaviors reproduced. Added #367 for vertical switch blur on Lutris Accounts and #368 for the README's claim about saved settings. All 394 suite assertions passed. Captured the real dialog in nested KWin and measured switch input and CPU paint cost in isolated sessions. Audit and handoff documentation only. Live desktop review remains pending.
+
+## 2026-11-29, Claude Code (Opus 5.5) — record accepted GTK 3 switch limits
+
+The user accepted #364, #366 and the #365 click target. Marked them accepted in `AUDIT.md`, added a plain switch note to README "Known limitations", and added a `docs/FINDINGS.md` section on GTK 3.24 stripe positioning and `GtkSwitch` geometry. Theme files are unchanged since the previous entry. Waits on the user: commit, `./install.sh`, and checking Lutris Preferences.
+
+## 2026-11-29, Claude Code (Opus 5.5) — fix Codex's #363 and #365 (GTK 3 stripes and switch placement)
+
+`gtk/Platinum/gtk-3.0/gtk.css`: the header bar minimum is back to 24 px, so bars keep the app's height. The stripes are now a `calc()` gradient that lands 12 whole rows centered at any height, and at 2x (#363). Switches draw their check box at the allocation's start edge (left, or right in RTL), so it stays on whole pixels at any width (#365). `dev/gtk3-headerbar-stripes.py` now checks bars at their own heights for sharpness and centering, adds a 41 px child, a compact-height check, and wide LTR/RTL switches. `dev/check-gtk3-headerbar.sh` runs it at the default font and SF Pro Text 10, 18 and 20. `docs/DEVELOPMENT.md` is updated. Results: header bar suite 195/195, `check-gtk3` 47/47 Broadway and 51/51 nested Plasma, `m3b1` 38/38, `m3b2` 63/63. Left for the user: accepting #364 and #366 (pending and animating switch states show the committed value; no CSS-only cue works) and the whole-allocation click target of a stretched switch (#365). Still to do: odd-height switches blur vertically by half a pixel. `headerbar-stripes.png` is now unused by GTK 3. Uncommitted, not installed.
+
+## 2026-11-29, Codex (GPT-6) — audit GTK 3 header stripes and switches
+
+Verified sharp stripes in the installed Lutris Preferences dialog at the normal font size and the four steady-state switch sprites. Recorded #363–#366 in `AUDIT.md` for large-font stripe blur, invisible pending switch state, expanded switch pointer and sprite geometry, and silent toggle delay. All 270 suite assertions passed across Broadway and nested Plasma. Nested Wayland compositor captures covered 100%, 150%, and 200%. Isolated X11 input and Cairo benchmarks measured widget feedback and paint cost. Audit and handoff documentation only. Claude's GTK 3 CSS and fixture are still in the working tree, and live desktop visual review is pending.
+
+## 2026-11-29, Claude Code (Opus 5.5) — fix GTK 3 stripes and switches (#361, #362)
+
+`gtk/Platinum/gtk-3.0/gtk.css`: header bars have a 38 px minimum, so every bar is 43 px and the centered stripes land on whole pixels (#361). Labels and switches in the bar sit on the face. New switch rules draw the Platinum check box at 14x12 (#362). New `dev/gtk3-headerbar-stripes.py` is wired into `dev/check-gtk3-headerbar.sh` (68/68, both fonts), and `docs/DEVELOPMENT.md` describes it. Other suites: `check-gtk3` 47/47 Broadway and 51/51 nested Plasma, `m3b1` 38/38, `m3b2` 63/63. Uncommitted. Next: the user commits, runs `./install.sh`, and checks Lutris Preferences (Global options stripes, option check boxes, Advanced). Open question: whether a pressed switch should show the pressed check box.
+
+## 2026-11-29, Claude Code (Opus 5.5) — audit GTK 3 stripes and switches in Lutris
+
+Audit only, from the user's Lutris 0.5.22 report (GTK 3). Added #361 and #362 to `AUDIT.md`; no theme or test files changed. #361: header bar pinstripes are centered on a half pixel and blur to solid `#BBBBBB` whenever the bar is an even number of pixels tall (Lutris Global options, 36 px, because the close box is hidden there). #362: `gtk-3.0/gtk.css` has no `switch` rules, so on and off switches draw the same pixels (Broadway: 0 differing). Both reproduced in a disposable Broadway home; scripts stayed in the session scratchpad. Next: fix both in `gtk/Platinum/gtk-3.0/gtk.css` (port the GTK 4 check-box switch), add even/odd bar heights and switch states to `dev/check-gtk3-headerbar.sh`, then the user reinstalls and checks Lutris.
+
 ## 2026-11-29, Antigravity (Gemini 4 Neon) — fix #359 (RoundButton icons) and #360 (1.5× antialiasing)
 
 - Fixed **#359** in `style/quick/Platinum/RoundButton.qml`: pressed/checked symbolic icons now bind `kdeIcon.color` to `"white"` (enabled) or `"#eeeeee"` (disabled, rendering `#AAAAAA` over `#666666`), while preserving explicit caller `icon.color` and Fusion fallback. Added regression fixtures and checks in `dev/quick-containers.qml` and `dev/check-quick.sh`.

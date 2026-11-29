@@ -426,4 +426,17 @@ with a tab-row "+" button that stays above the pane
 and a tab with a close button no taller than a plain one
 (`dev/gtk3-notebook-arrows.py`, #263–265), and spin buttons with the
 Platinum arrow boxes 2 px right of the field (`dev/gtk3-spinbutton.py`,
-#267). Today: 16/16.
+#267). `dev/gtk3-headerbar-stripes.py` (#361–365, #367, #369) then renders eight bar
+makeups, including Lutris Preferences on Global options and a 41 px
+child, with the default font and SF Pro Text 10, 18 and 20. The bars
+keep their own heights (29 to 71 px, both parities). Each must have the
+12 measured stripe rows on whole pixels, centered, with any spare row
+above, and no blurred `#BBBBBB` band. A compact bar must stay shorter
+than a titled one. The Advanced label and switch must sit on the face
+without clipping Save. Each switch state must match its check box sprite
+at 14x12. In wider or taller allocations, in both LTR and RTL, the sprite
+must sit at the start edge on whole pixels and be centered vertically:
+exact at even heights, and at odd heights centered over 13 rows (the
+accepted half-pixel softness) with nothing outside its 14 columns. A
+Lutris Accounts-style row must put the check box within 1 px of where a
+GtkCheckButton puts its indicator relative to the label. Today: 231/231.

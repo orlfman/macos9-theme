@@ -278,6 +278,14 @@ A few things worth knowing:
   pressed state, and GTK 4 alert buttons get spread across the bottom instead
   of grouped on the right. GTK 4 doesn't give themes a way to fix those.
 - libadwaita apps in dark mode or high contrast keep their normal GNOME look.
+- Switches in GTK 3 and GTK 4 apps (like the ones in Lutris settings) look
+  like Platinum check boxes. The check mark shows the current value in the
+  app. It can take a moment to update after a click, or longer if the app
+  waits for confirmation. If an app makes a switch wider than the box,
+  clicking the empty space next to it still flips it, like clicking a
+  check box's label. If an app makes a switch taller than the box, the box
+  stays centered next to its label, but at some heights it looks a little
+  soft. Lutris's Accounts page at a 10 point font is one of them.
 - In Qt Quick apps (System Settings, Discover and other Kirigami apps), the
   menus, pop up lists, help balloons, switches, sliders and dialogs are drawn
   as Platinum directly. The rest of their controls go through KDE's own

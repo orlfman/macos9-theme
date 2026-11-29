@@ -874,3 +874,14 @@ environment paths, Qt's QML paths or resources. A user-owned root
 with links to the installed files resolved both stock controls and
 `controls/styles/Platinum/NavigationTabButton.qml` in Window Behavior.
 An override-only root left 41 stock component lookups unresolved.
+
+## GTK 3.24 header bar stripes and `GtkSwitch` geometry (2026-11-29, Claude Code / Opus 5.5, #361–#366)
+
+Verified in Broadway and nested KWin with GTK 3.24.
+
+- GTK 3 doesn't round a `background-position`. A centered 12 px image in an odd-height area lands on a half pixel and is filtered: the white and `#777777` rows blend to solid `#BBBBBB`. GTK 3 has no CSS `round()`, and `background-position` accepts `calc()` but not the 4-value `right 9px center` form (parse warning "Junk at end of value").
+- GTK 3 samples `linear-gradient` color stops at pixel centers, and stop positions accept `calc(50% ± n px)`. Hard stops offset 1/8 px from the centered positions give each row one color at 1x and 2x at every bar height. That is how the GTK 3 header stripes are drawn.
+- A GTK 3 header bar's height comes from its children. An empty bar, or one with a title, reserves a subtitle row (43 px with the default font, 39 px at SF Pro Text 10). A custom title such as a search entry, or `has-subtitle = FALSE`, drops it (Lutris Preferences: 36 px on Global options, 43 px elsewhere).
+- A GTK 3 `GtkSwitch` measures at least 32x16 regardless of `min-width`, `min-height`, the font or the slider's size. Negative margins (`-2px -9px`) bring the request to 14x12, but the CSS box GTK draws stays 32x16, reaching 9 px past each side of the allocation. Shadows or a background color on it paint over the neighbours.
+- The switch's `slider` node is half the drawn box (16 px), full height, and drawn over the switch background. It sits at the left half for `active = FALSE` and the right half for `active = TRUE`, and it slides during GTK's 100 ms animation. `:checked` follows `state`, which an app can hold back from `active` by returning TRUE from `state-set`. No CSS-only cue can show the requested position over a 14x12 mark and stay out of the neighbours' space. The user accepted showing the committed value (#364, #366, 2026-11-29).
+- A switch packed with GTK's default fill alignment (Lutris Accounts) is as tall as its row, so its sprite has to be placed vertically by CSS. `background-position: center` and `calc()` keep half pixels. `background-repeat: space` and `round` don't round either: `space` tiles extra sprites in tall rows, and `round` rescales. So at an odd allocation height a centered sprite is half a pixel soft, and a top-anchored one is sharp but sits above its label (up to 12.5 px at 20 pt). The user chose centering and accepted the softness (#367, #369, 2026-11-29).
