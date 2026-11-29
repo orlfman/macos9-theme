@@ -80,6 +80,60 @@ void vline(QPainter *p, int x, int y0, int y1, const QColor &c)
     }
 }
 
+void drawEtchedLine(QPainter *p, const QRect &r, bool vertical)
+{
+    if (r.isEmpty()) {
+        return;
+    }
+    p->save();
+    p->setRenderHint(QPainter::Antialiasing, false);
+    if (vertical) {
+        const int x = r.left() + std::max(0, r.width() / 2 - 1);
+        vline(p, x, r.top(), r.bottom(), gray(0x88));
+        if (x < r.right()) {
+            vline(p, x + 1, r.top(), r.bottom(), White);
+        }
+    } else {
+        const int y = r.top() + std::max(0, r.height() / 2 - 1);
+        hline(p, r.left(), r.right(), y, gray(0x88));
+        if (y < r.bottom()) {
+            hline(p, r.left(), r.right(), y + 1, White);
+        }
+    }
+    p->restore();
+}
+
+// SimpleText's 11 px grow glyph, mirrored around the window corner Qt
+// reports. Keep the pixels whole and leave the surrounding panel visible.
+void drawSizeGrip(QPainter *p, const QStyleOptionSizeGrip &option)
+{
+    p->save();
+    p->setRenderHint(QPainter::Antialiasing, false);
+    const QPoint origin = option.rect.center() - QPoint(5, 5);
+    const bool left = option.corner == Qt::TopLeftCorner || option.corner == Qt::BottomLeftCorner;
+    const bool top = option.corner == Qt::TopLeftCorner || option.corner == Qt::TopRightCorner;
+    const auto pixel = [&](int x, int y, const QColor &color) {
+        const QPoint pos = origin + QPoint(left ? 10 - x : x, top ? 10 - y : y);
+        if (option.rect.contains(pos)) {
+            p->fillRect(QRect(pos, QSize(1, 1)), color);
+        }
+    };
+    const bool enabled = option.state & QStyle::State_Enabled;
+    const QColor light = enabled ? White : gray(0xEE);
+    const QColor dark = gray(enabled ? 0x77 : 0xAA);
+    for (int offset = 0; offset <= 4; offset += 2) {
+        pixel(5 + offset, offset, light);
+        pixel(6 + offset, offset, light);
+        for (int i = 1; i <= 5; ++i) {
+            pixel(5 + offset - i, offset + i, light);
+            pixel(7 + offset - i, offset + i, dark);
+        }
+        pixel(offset, 6 + offset, gray(enabled ? 0xAA : 0xBB));
+        pixel(1 + offset, 6 + offset, dark);
+    }
+    p->restore();
+}
+
 /*
  * Scroll bars, drawn vertically; horizontal bars are drawn through a
  * transposing transform (x <-> y), which keeps the top-left lighting.
@@ -644,6 +698,9 @@ bool hasFieldFrame(const QStyleOption *option)
 // Standard File's list in dialog-file-open.png is a plain black line).
 void drawSunkenFrame(QPainter *p, const QRect &r)
 {
+    if (r.width() < 3 || r.height() < 3) {
+        return;
+    }
     const int x0 = r.left(), y0 = r.top(), x1 = r.right(), y1 = r.bottom();
     p->fillRect(QRect(x0, y0, r.width() - 1, 1), gray(0x88));
     p->fillRect(QRect(x0, y0, 1, r.height() - 1), gray(0x88));
@@ -1316,19 +1373,15 @@ void Style::drawSpinBox(const QStyleOptionSpinBox *sb, QPainter *painter, const 
     painter->restore();
 }
 
-void Style::drawGroupBox(const QStyleOptionGroupBox *gb, QPainter *painter, const QWidget *widget) const
+// Measured in the General Controls "Desktop" group. Both top lines
+// break around the title and optional checkbox.
+static void drawGroupFrame(QPainter *painter, const QRect &f, const QRect &title, bool flat = false)
 {
-    painter->save();
-    painter->setRenderHint(QPainter::Antialiasing, false);
-    const QRect f = subControlRect(CC_GroupBox, gb, SC_GroupBoxFrame, widget);
-    const QRect label = subControlRect(CC_GroupBox, gb, SC_GroupBoxLabel, widget);
-    const QRect box = subControlRect(CC_GroupBox, gb, SC_GroupBoxCheckBox, widget);
-    const bool check = gb->subControls & SC_GroupBoxCheckBox;
-    const bool title = check || !gb->text.isEmpty();
-    // The top line pair stops 4 px before the title and resumes 4 px after.
-    const int gapL = title ? (check ? box.left() : label.left()) - GroupTitleGap : f.right() + 2;
-    const int gapR = title ? (gb->text.isEmpty() ? box.right() : label.right()) + GroupTitleGap : f.right() + 2;
-    const bool flat = gb->features & QStyleOptionFrame::Flat;
+    if (f.width() < 2 || f.height() < 2) {
+        return;
+    }
+    const int gapL = title.isValid() ? title.left() - GroupTitleGap : f.right() + 2;
+    const int gapR = title.isValid() ? std::max(f.left(), title.right() + GroupTitleGap) : f.right() + 2;
     const int x0 = f.left(), x1 = f.right() - 1, y0 = f.top(), y1 = f.bottom() - 1;
     // Top: #888888 x0..x1 on y0, white x0+1..x1+1 on y0+1, both broken at the title.
     painter->fillRect(QRect(x0, y0, std::max(0, std::min(x1, gapL - 1) - x0 + 1), 1), gray(0x88));
@@ -1347,6 +1400,18 @@ void Style::drawGroupBox(const QStyleOptionGroupBox *gb, QPainter *painter, cons
         painter->fillRect(QRect(x1, y0, 1, y1 - y0 + 1), gray(0x88));        // gray right
         painter->fillRect(QRect(x0, y1, x1 - x0 + 1, 1), gray(0x88));        // gray bottom
     }
+}
+
+void Style::drawGroupBox(const QStyleOptionGroupBox *gb, QPainter *painter, const QWidget *widget) const
+{
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, false);
+    const QRect frame = subControlRect(CC_GroupBox, gb, SC_GroupBoxFrame, widget);
+    const QRect label = subControlRect(CC_GroupBox, gb, SC_GroupBoxLabel, widget);
+    const QRect box = subControlRect(CC_GroupBox, gb, SC_GroupBoxCheckBox, widget);
+    const bool check = gb->subControls & SC_GroupBoxCheckBox;
+    const QRect title = check ? (label.isEmpty() ? box : box.united(label)) : label;
+    drawGroupFrame(painter, frame, title, gb->features & QStyleOptionFrame::Flat);
     if (check) {
         QStyleOption o(*gb);
         o.rect = box;
@@ -1565,20 +1630,29 @@ void Style::drawControl(ControlElement element, const QStyleOption *option, QPai
             if (fr->frameShape == QFrame::HLine || fr->frameShape == QFrame::VLine) {
                 // Separators (Appearance and Memory control panels):
                 // #888888, then white below / right of it.
-                painter->save();
-                const QRect r = fr->rect;
-                if (fr->frameShape == QFrame::HLine) {
-                    const int y = r.y() + r.height() / 2 - 1;
-                    painter->fillRect(QRect(r.x(), y, r.width(), 1), gray(0x88));
-                    painter->fillRect(QRect(r.x(), y + 1, r.width(), 1), White);
-                } else {
-                    const int x = r.x() + r.width() / 2 - 1;
-                    painter->fillRect(QRect(x, r.y(), 1, r.height()), gray(0x88));
-                    painter->fillRect(QRect(x + 1, r.y(), 1, r.height()), White);
-                }
-                painter->restore();
+                drawEtchedLine(painter, fr->rect, fr->frameShape == QFrame::VLine);
                 return;
             }
+        }
+        break;
+    case CE_Splitter:
+        // Widget splitters and KDE's Qt Quick SplitView share this hook.
+        drawEtchedLine(painter, option->rect, option->state & State_Horizontal);
+        return;
+    case CE_SizeGrip:
+        if (const auto *grip = qstyleoption_cast<const QStyleOptionSizeGrip *>(option)) {
+            drawSizeGrip(painter, *grip);
+            return;
+        }
+        break;
+    case CE_DockWidgetTitle:
+        if (qstyleoption_cast<const QStyleOptionDockWidget *>(option)) {
+            painter->save();
+            painter->setRenderHint(QPainter::Antialiasing, false);
+            // Borrow the Finder list header's raised strip. Fusion draws
+            // only the title text here, including vertical layout and elision.
+            drawNineSlice(painter, option->rect, Slices::HeaderSection);
+            painter->restore();
         }
         break;
     case CE_ToolBar:
@@ -1802,7 +1876,42 @@ void Style::drawPrimitive(PrimitiveElement element, const QStyleOption *option, 
         painter->restore();
         return;
     }
+    if (element == PE_PlatinumGroupFrame) {
+        if (const auto *group = qstyleoption_cast<const GroupFrameOption *>(option)) {
+            painter->save();
+            painter->setRenderHint(QPainter::Antialiasing, false);
+            drawGroupFrame(painter, group->rect, group->titleRect);
+            painter->restore();
+        }
+        return;
+    }
     switch (element) {
+    case PE_IndicatorTabClose: {
+        const QRect &r = option->rect;
+        const int extent = std::min(r.width(), r.height());
+        if (extent < 3) {
+            return;
+        }
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, false);
+        const bool enabled = option->state & State_Enabled;
+        const bool pressed = enabled && (option->state & State_Sunken);
+        const bool raised = enabled && (option->state & State_Raised);
+        if ((pressed || raised) && extent >= 11) {
+            drawBevel(painter, QRect(r.center() - QPoint(5, 5), QSize(11, 11)), true, pressed);
+        }
+        const QColor ink = !enabled ? gray(0xAA) : pressed ? White
+            : (raised || (option->state & State_Selected)) ? L4 : DisabledText;
+        const int radius = std::min(3, (extent - 1) / 2);
+        const QPoint center = r.center();
+        for (int i = -radius; i <= radius; ++i) {
+            const int y = center.y() + i;
+            hline(painter, center.x() + i, center.x() + i, y, ink);
+            hline(painter, center.x() - i, center.x() - i, y, ink);
+        }
+        painter->restore();
+        return;
+    }
     case PE_FrameFocusRect:
         // Mac OS 9 shows no focus rectangle on buttons, toggles and tabs.
         // Not Mac OS 9: while the keyboard moves the focus (Tab), a 1 px
@@ -1846,18 +1955,20 @@ void Style::drawPrimitive(PrimitiveElement element, const QStyleOption *option, 
     case PE_IndicatorToolBarHandle:
         // Toolbars sit on the window's #DDDDDD with no handle.
         return;
+    case PE_PanelStatusBar: {
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, false);
+        QRect edge = option->rect;
+        painter->fillRect(edge, option->palette.window());
+        edge.setHeight(std::min(2, edge.height()));
+        drawEtchedLine(painter, edge, false);
+        painter->restore();
+        return;
+    }
     case PE_IndicatorToolBarSeparator: {
-        // An etched #888888 / white line pair, like other separators.
-        const QRect &r = option->rect;
-        if (option->state & State_Horizontal) {
-            const int x = r.x() + r.width() / 2 - 1;
-            painter->fillRect(QRect(x, r.y() + 2, 1, r.height() - 4), gray(0x88));
-            painter->fillRect(QRect(x + 1, r.y() + 2, 1, r.height() - 4), White);
-        } else {
-            const int y = r.y() + r.height() / 2 - 1;
-            painter->fillRect(QRect(r.x() + 2, y, r.width() - 4, 1), gray(0x88));
-            painter->fillRect(QRect(r.x() + 2, y + 1, r.width() - 4, 1), White);
-        }
+        const bool vertical = option->state & State_Horizontal;
+        const QRect r = vertical ? option->rect.adjusted(0, 2, 0, -2) : option->rect.adjusted(2, 0, -2, 0);
+        drawEtchedLine(painter, r, vertical);
         return;
     }
     case PE_IndicatorHeaderArrow:

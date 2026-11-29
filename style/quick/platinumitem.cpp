@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause
 #include "platinumitem.h"
+#include "../platinum/platinumstyle.h"
 
 #include <QApplication>
 #include <algorithm>
@@ -116,6 +117,7 @@ PlatinumItem::PlatinumItem(QQuickItem *parent)
     connect(this, &PlatinumItem::comboChanged, this, repaint);
     connect(this, &PlatinumItem::shortcutColumnChanged, this, resizeAndUpdate);
     connect(this, &PlatinumItem::panelChanged, this, repaint);
+    connect(this, &PlatinumItem::titleRectChanged, this, repaint);
     connect(this, &PlatinumItem::horizontalChanged, this, resizeAndUpdate);
     connect(this, &PlatinumItem::edgeChanged, this, repaint);
     connect(this, &PlatinumItem::textChanged, this, &PlatinumItem::drawsTextChanged);
@@ -264,7 +266,31 @@ void PlatinumItem::paint(QPainter *painter)
     QStyle *style = QApplication::style();
     const QRect r(0, 0, int(width()), int(height()));
 
-    if (is(m_type, "menu")) {
+    if (is(m_type, "frame")) {
+        QStyleOptionFrame opt;
+        opt.rect = r;
+        opt.lineWidth = 2;
+        style->drawPrimitive(QStyle::PE_Frame, &opt, painter, nullptr);
+    } else if (is(m_type, "groupframe")) {
+        Platinum::GroupFrameOption opt;
+        opt.rect = r;
+        opt.titleRect = m_titleRect.toAlignedRect();
+        if (!opt.titleRect.isEmpty()) {
+            opt.rect.setTop(std::max(0, opt.titleRect.bottom()));
+        }
+        style->drawPrimitive(Platinum::PE_PlatinumGroupFrame, &opt, painter, nullptr);
+    } else if (is(m_type, "toolseparator")) {
+        QStyleOption opt;
+        opt.rect = r;
+        // QStyle reports the toolbar's orientation, perpendicular to the line.
+        opt.state.setFlag(QStyle::State_Horizontal, !m_horizontal);
+        style->drawPrimitive(QStyle::PE_IndicatorToolBarSeparator, &opt, painter, nullptr);
+    } else if (is(m_type, "buttonbevel")) {
+        QStyleOption opt;
+        opt.rect = r;
+        opt.state.setFlag(QStyle::State_Sunken, m_pressed);
+        style->drawPrimitive(QStyle::PE_PanelButtonTool, &opt, painter, nullptr);
+    } else if (is(m_type, "menu")) {
         QStyleOption opt;
         opt.rect = r;
         opt.palette = QApplication::palette("QMenu");
@@ -334,7 +360,7 @@ void PlatinumItem::paint(QPainter *painter)
         opt.palette.setColor(QPalette::Window, opt.palette.color(QPalette::Base));
         opt.state = QStyle::State_Enabled;
         opt.styleObject = this;
-        style->drawPrimitive(QStyle::PrimitiveElement(QStyle::PE_CustomBase + 1), &opt, painter, nullptr);
+        style->drawPrimitive(Platinum::PE_PlatinumModalFrame, &opt, painter, nullptr);
     } else if (is(m_type, "drawer")) {
         // A panel framed like a menu, its sides other than the open one
         // pushed outside the item (and so outside the window).

@@ -23,8 +23,6 @@ KDE.ToolButton {
         sourceComponent: PlatinumItem {
             elementType: "tabclose"
             visible: active
-            // Qt also uses the gray glyph for an enabled inactive tab.
-            opacity: control.enabled ? 1 : 0.5
             selected: control.selected
             pressed: control.down
             hovered: control.hovered

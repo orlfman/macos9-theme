@@ -8,8 +8,10 @@
 # switched to Fusion while running must equal KDE's own style under Fusion.
 # And switches must still toggle with Space and look the same to screen
 # readers (dev/quickkeys.cpp), and scroll bar arrows push in while held
-# like Qt Widgets ones (dev/quickscroll.cpp). Sandboxed like dev/run.sh, offscreen,
-# with Qt Quick's software renderer.
+# like Qt Widgets ones (dev/quickscroll.cpp). The container fixture also
+# checks the Qt Quick panels, toolbar and SplitView against the widget
+# artwork and KDE fallback. Sandboxed like dev/run.sh, offscreen, with
+# Qt Quick's software renderer.
 #
 # usage: check-quick.sh    (exit 1 if a region differs)
 set -euo pipefail
@@ -60,6 +62,10 @@ M9_QUICK=1 QSTYLE=Platinum "$dev/run.sh" platinum breeze env QT_QUICK_BACKEND=so
     "$dev/build/quickshot" "$dev/quick-regions.qml" "$out/fallback.png" --switch-to-fusion > "$out/fallback.log" 2>&1
 QSTYLE=Fusion "$dev/run.sh" platinum breeze env QT_QUICK_BACKEND=software QT_QUICK_CONTROLS_STYLE=org.kde.desktop \
     "$dev/build/quickshot" "$dev/quick-regions.qml" "$out/kde.png" > "$out/kde.log" 2>&1
+M9_QUICK=1 QSTYLE=Platinum "$dev/run.sh" platinum breeze env QT_QUICK_BACKEND=software M9_QUICK_TEST=1 \
+    "$dev/build/quickshot" "$dev/quick-containers.qml" "$out/containers.png" --switch-to-fusion > "$out/containers.log" 2>&1
+QSTYLE=Fusion "$dev/run.sh" platinum breeze env QT_QUICK_BACKEND=software QT_QUICK_CONTROLS_STYLE=org.kde.desktop \
+    "$dev/build/quickshot" "$dev/quick-containers.qml" "$out/kde-containers.png" > "$out/kde-containers.log" 2>&1
 
 python3 -I - "$out" "$scroll_ok" << 'PY'
 import re, sys
@@ -200,6 +206,72 @@ for name, ok in quick_checks.items():
     failed += not ok
     print(f"{'ok' if ok else 'FAIL':<8}{name}")
 
+containers = Image.open(f"{out}/containers-0.png").convert("RGB")
+pressed_button = Image.open(f"{out}/containers-1.png").convert("RGB")
+stock_containers = Image.open(f"{out}/kde-containers-2.png").convert("RGB")
+fallback_containers = Image.open(f"{out}/containers-2.png").convert("RGB")
+gray, white, black = (136, 136, 136), (255, 255, 255), (0, 0, 0)
+canvas = containers.getpixel((0, 0))
+
+def pixels(*points):
+    return [containers.getpixel(point) for point in points]
+
+def title_gap(x):
+    top = next((y for y in range(90, 125) if containers.getpixel((x, y)) == gray), None)
+    if top is None:
+        return 0, 0
+    row = [containers.getpixel((x + i, top)) == gray for i in range(129)]
+    if not row[0] or not row[-1] or all(row):
+        return 0, 0
+    return row.index(False), 128 - row[::-1].index(False)
+
+left_gap, right_gap = title_gap(178), title_gap(328)
+separator_location = re.search(r"TOOL-SEPARATOR (\d+) (\d+)", open(f"{out}/containers.log").read())
+separator_pixels = []
+if separator_location:
+    x, y = map(int, separator_location.groups())
+    separator_pixels = pixels((x, y), (x + 1, y))
+container_checks = {
+    "popup has the Platinum frame and no blur beyond its shadow": (
+        pixels((18, 16), (28, 17), (28, 18), (157, 68), (158, 68), (20, 69))
+        == [black, white, (221, 221, 221), (34, 34, 34), canvas, (34, 34, 34)]),
+    "frame has the recessed edge and a transparent interior": (
+        pixels((38, 90), (38, 91), (38, 92), (156, 105), (157, 105)) == [gray, black, canvas, black, white]),
+    "group frames break at the title in both directions and close without a title": (
+        left_gap[0] == 9 and left_gap[1] > left_gap[0]
+        and right_gap[0] > left_gap[0] and right_gap[1] == 120
+        and pixels((350, 164), (350, 165)) == [gray, white]),
+    "toolbar is flat and tool separators are etched in both directions": (
+        pixels((21, 164), (21, 213), (40, 225), (40, 226)) == [(221, 221, 221)] * 2 + [gray, white]
+        and separator_pixels == [gray, white]),
+    "custom group label with no baseline cuts through both etched rows": (
+        pixels((119, 342), (119, 343), (127, 342), (127, 343), (180, 342), (180, 343))
+        == [gray, white, canvas, canvas, gray, white]),
+    "round button has the toolbar bevel and a recessed held or checked face": (
+        pixels((40, 252), (40, 253), (40, 275), (140, 275), (220, 260))
+        == [(102, 102, 102), white, (204, 204, 204), (102, 102, 102), canvas]
+        and pressed_button.getpixel((40, 275)) == (102, 102, 102)
+        and any(min(pixel) >= 220 for pixel in pressed_button.crop((41, 260, 77, 280)).get_flattened_data())),
+    "disabled checked round button retains a recessed face and light text": (
+        containers.getpixel((29, 352)) == (102, 102, 102)
+        and any(min(pixel) >= 198 for pixel in containers.crop((29, 343, 94, 363)).get_flattened_data())),
+    "checked round button symbolic icons stay light and preserve explicit icon color": (
+        any(min(pixel) >= 220 for pixel in containers.crop((276, 342, 300, 362)).get_flattened_data())
+        and any(min(pixel) >= 160 for pixel in containers.crop((324, 342, 348, 362)).get_flattened_data())
+        and any(g > r + 40 and g > b + 15 for r, g, b in containers.crop((372, 342, 396, 362)).get_flattened_data())
+        and all(min(pixel) < 200 for pixel in containers.crop((372, 342, 396, 362)).get_flattened_data())),
+    "explicit round-button radius and custom popup and button backgrounds survive": (
+        all(containers.crop(bounds).tobytes() == stock_containers.crop(bounds).tobytes()
+            for bounds in ((328, 20, 408, 57), (178, 16, 283, 70), (312, 252, 392, 288)))),
+    "SplitView paints the etched widget edge in both orientations": (
+        pixels((99, 305), (100, 305), (430, 261), (430, 262)) == [gray, white, gray, white]),
+    "new Qt Quick overrides restore KDE visuals after switching to Fusion": (
+        ImageChops.difference(fallback_containers, stock_containers).getbbox() is None),
+}
+for name, ok in container_checks.items():
+    failed += not ok
+    print(f"{'ok' if ok else 'FAIL':<8}{name}")
+
 keys_p = open(f"{out}/keys-platinum.txt").read().split("\n")
 keys_k = open(f"{out}/keys-kde.txt").read().split("\n")
 keys_ok = keys_p == keys_k and len([l for l in keys_p if "space-toggles=1" in l]) == 2 \
@@ -211,7 +283,7 @@ scroll_ok = sys.argv[2] == "1"
 print(("ok      " if scroll_ok else "FAIL    ") + "scrollbar arrow presses in standalone and attached bars, ScrollView, Kirigami and Fusion fallback"
       + ("" if scroll_ok else f" (see {out}/scroll*.log and scroll*.txt)"))
 failed += 0 if scroll_ok else 1
-total = 2 * len(steps) + 2 + len(tab_checks) + len(quick_checks)
+total = 2 * len(steps) + 2 + len(tab_checks) + len(quick_checks) + len(container_checks)
 print(f"\n{total - failed} of {total} Qt Quick checks passed" + (f" (diffs in {out})" if failed else ""))
 sys.exit(1 if failed else 0)
 PY

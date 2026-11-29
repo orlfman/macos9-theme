@@ -1,14 +1,26 @@
-// Exercises real QWidget style options and painting for audit #273–276 and #279–280.
+// Exercises QWidget painting and interaction outside the reference crops.
 // SPDX-License-Identifier: BSD-2-Clause
 #include <QApplication>
+#include <QDockWidget>
 #include <QImage>
+#include <QLabel>
+#include <QMainWindow>
 #include <QMenu>
+#include <QPainter>
 #include <QProgressBar>
 #include <QSlider>
+#include <QSignalSpy>
+#include <QSizeGrip>
 #include <QSpinBox>
+#include <QSplitter>
+#include <QStatusBar>
+#include <QStyleOptionDockWidget>
+#include <QStyleOptionSizeGrip>
 #include <QStyleOptionSpinBox>
+#include <QTabBar>
 #include <QTest>
 #include <QTimer>
+#include "../style/platinum/platinumstyle.h"
 
 namespace
 {
@@ -34,6 +46,13 @@ public:
         initStyleOption(&option);
         return capture(*this).copy(style()->subControlRect(QStyle::CC_SpinBox, &option, part, this));
     }
+};
+
+class DockWidget : public QDockWidget
+{
+public:
+    using QDockWidget::QDockWidget;
+    using QDockWidget::initStyleOption;
 };
 
 void checkMenu()
@@ -140,6 +159,150 @@ void checkSpin()
     check("spin box draws plus and minus in their respective halves",
           spin.buttons(QStyle::SC_SpinBoxUp) != up && spin.buttons(QStyle::SC_SpinBoxDown) != down);
 }
+
+void checkSplitter(Qt::Orientation orientation)
+{
+    QSplitter splitter(orientation);
+    splitter.resize(160, 120);
+    splitter.setHandleWidth(4);
+    splitter.addWidget(new QWidget);
+    splitter.addWidget(new QWidget);
+    splitter.setSizes({60, 60});
+    splitter.show();
+    auto *handle = splitter.handle(1);
+    const bool horizontal = orientation == Qt::Horizontal;
+    const QImage image = capture(*handle);
+    const QPoint across = horizontal ? QPoint(1, 0) : QPoint(0, 1);
+    check(horizontal ? "horizontal splitter paints its vertical etched edge" : "vertical splitter paints its horizontal etched edge",
+          image.pixelColor(across) == QColor("#888888") && image.pixelColor(across * 2) == Qt::white);
+
+    const int paneSize = splitter.sizes().first();
+    const QPoint start = handle->rect().center();
+    QTest::mousePress(handle, Qt::LeftButton, Qt::NoModifier, start);
+    const QPoint end = start + across * 18;
+    QTest::mouseMove(handle, end);
+    QTest::mouseRelease(handle, Qt::LeftButton, Qt::NoModifier, end);
+    check(horizontal ? "horizontal splitter still drags" : "vertical splitter still drags",
+          splitter.sizes().first() > paneSize);
+}
+
+void checkDockAndStatus()
+{
+    QMainWindow window;
+    window.resize(320, 200);
+    window.setCentralWidget(new QWidget);
+    auto *dock = new DockWidget("A long dock title for elision", &window);
+    dock->setWidget(new QLabel("Dock contents"));
+    window.addDockWidget(Qt::LeftDockWidgetArea, dock);
+    auto *bar = window.statusBar();
+    bar->showMessage("Ready");
+    window.show();
+    const auto *grip = bar->findChild<QSizeGrip *>();
+    const QImage status = capture(*bar);
+    check("status bar draws an etched edge and keeps the resize grip",
+          grip && grip->isVisible() && status.pixelColor(8, 0) == QColor("#888888")
+          && status.pixelColor(8, 1) == Qt::white && status.pixelColor(8, 2) == bar->palette().color(QPalette::Window));
+
+    for (bool vertical : {false, true}) {
+        dock->setFeatures(vertical ? dock->features() | QDockWidget::DockWidgetVerticalTitleBar
+                                   : dock->features() & ~QDockWidget::DockWidgetVerticalTitleBar);
+        QApplication::processEvents();
+        QStyleOptionDockWidget title;
+        dock->initStyleOption(&title);
+        const QPoint edge = vertical ? QPoint(title.rect.left(), title.rect.center().y())
+                                    : QPoint(title.rect.center().x(), title.rect.top());
+        const QImage first = capture(*dock);
+        dock->setWindowTitle("Updated title");
+        QApplication::processEvents();
+        const QImage renamed = capture(*dock).copy(title.rect);
+        check(vertical ? "vertical dock title retains its label and bevel" : "horizontal dock title retains its label and bevel",
+              first.pixelColor(edge) == QColor("#666666") && first.copy(title.rect) != renamed);
+        dock->setWindowTitle("A long dock title for elision");
+    }
+}
+
+void checkTabClose()
+{
+    QTabBar tabs;
+    tabs.setTabsClosable(true);
+    tabs.addTab("Current");
+    tabs.addTab("Other");
+    tabs.addTab("Disabled");
+    tabs.show();
+    const auto side = QTabBar::ButtonPosition(tabs.style()->styleHint(QStyle::SH_TabBar_CloseButtonPosition, nullptr, &tabs));
+    auto *current = tabs.tabButton(0, side);
+    auto *other = tabs.tabButton(1, side);
+    auto *disabled = tabs.tabButton(2, side);
+    disabled->setEnabled(false);
+    const auto ink = [](QWidget *button) { return capture(*button).pixelColor(button->rect().center()); };
+    check("widget tab close preserves the selected and disabled cues",
+          ink(current) == QColor("#333399") && ink(other) == QColor("#777777") && ink(disabled) == QColor("#aaaaaa"));
+    QSignalSpy requested(&tabs, &QTabBar::tabCloseRequested);
+    QTest::mouseClick(other, Qt::LeftButton);
+    check("widget tab close still requests the intended tab",
+          requested.size() == 1 && requested.first().first().toInt() == 1);
+}
+
+void checkFractionalAntialiasing()
+{
+    QWidget host;
+    QStyle *style = QApplication::style();
+    auto ignoresAA = [](auto drawFn) {
+        auto render = [&](bool aa) {
+            QImage img(90, 90, QImage::Format_ARGB32_Premultiplied);
+            img.fill(Qt::transparent);
+            QPainter p(&img);
+            p.scale(1.5, 1.5);
+            p.setRenderHint(QPainter::Antialiasing, aa);
+            drawFn(&p);
+            return img;
+        };
+        return render(false) == render(true);
+    };
+    const bool ok =
+        ignoresAA([&](QPainter *p) {
+            QStyleOption o;
+            o.initFrom(&host);
+            o.rect = QRect(10, 10, 4, 40);
+            o.state |= QStyle::State_Horizontal;
+            style->drawControl(QStyle::CE_Splitter, &o, p, &host);
+        })
+        && ignoresAA([&](QPainter *p) {
+            QStyleOptionSizeGrip o;
+            o.initFrom(&host);
+            o.rect = QRect(10, 10, 13, 13);
+            o.corner = Qt::BottomRightCorner;
+            style->drawControl(QStyle::CE_SizeGrip, &o, p, &host);
+        })
+        && ignoresAA([&](QPainter *p) {
+            QStyleOptionDockWidget o;
+            o.initFrom(&host);
+            o.rect = QRect(5, 5, 50, 18);
+            o.title = "Dock";
+            style->drawControl(QStyle::CE_DockWidgetTitle, &o, p, &host);
+        })
+        && ignoresAA([&](QPainter *p) {
+            QStyleOption o;
+            o.initFrom(&host);
+            o.rect = QRect(10, 10, 14, 14);
+            o.state |= QStyle::State_Enabled | QStyle::State_Selected;
+            style->drawPrimitive(QStyle::PE_IndicatorTabClose, &o, p, &host);
+        })
+        && ignoresAA([&](QPainter *p) {
+            QStyleOption o;
+            o.initFrom(&host);
+            o.rect = QRect(5, 5, 50, 20);
+            style->drawPrimitive(QStyle::PE_PanelStatusBar, &o, p, &host);
+        })
+        && ignoresAA([&](QPainter *p) {
+            Platinum::GroupFrameOption o;
+            o.initFrom(&host);
+            o.rect = QRect(5, 10, 50, 40);
+            o.titleRect = QRect(12, 2, 20, 8);
+            style->drawPrimitive(Platinum::PE_PlatinumGroupFrame, &o, p, &host);
+        });
+    check("new widget primitives ignore an antialiasing painter at 1.5x", ok);
+}
 }
 
 int main(int argc, char **argv)
@@ -150,5 +313,10 @@ int main(int argc, char **argv)
     checkTicks(Qt::Horizontal);
     checkTicks(Qt::Vertical);
     checkSpin();
+    checkSplitter(Qt::Horizontal);
+    checkSplitter(Qt::Vertical);
+    checkDockAndStatus();
+    checkTabClose();
+    checkFractionalAntialiasing();
     return failures != 0;
 }

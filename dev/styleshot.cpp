@@ -460,6 +460,15 @@ int main(int argc, char **argv)
         style->drawPrimitive(QStyle::PrimitiveElement(QStyle::PE_CustomBase + 1), &o, &p, host);
         report("modal-frame", r);
     }
+    {
+        QStyleOptionSizeGrip grip;
+        grip.initFrom(host);
+        grip.rect = QRect(420, 1220, 13, 13);
+        grip.corner = Qt::BottomRightCorner;
+        p.fillRect(grip.rect, QColor(0xCC, 0xCC, 0xCC));
+        style->drawControl(QStyle::CE_SizeGrip, &grip, &p, host);
+        report("size-grip", grip.rect);
+    }
     p.end();
     return checkEditableCombo() && img.save(QString::fromLocal8Bit(argv[1])) ? 0 : 1;
 }

@@ -13,7 +13,8 @@ class PlatinumItem : public QQuickPaintedItem
 {
     Q_OBJECT
     // What to draw: menu, menuitem, separator, menubar, menubaritem,
-    // tooltip, checkbox, dialog, drawer, slidergroove, sliderthumb, tabclose.
+    // tooltip, checkbox, dialog, drawer, slidergroove, sliderthumb, tabclose,
+    // frame, groupframe, toolseparator, buttonbevel.
     Q_PROPERTY(QString elementType MEMBER m_type NOTIFY elementTypeChanged)
     Q_PROPERTY(QString text MEMBER m_text NOTIFY textChanged)
     Q_PROPERTY(QString shortcut MEMBER m_shortcut NOTIFY shortcutChanged)
@@ -40,7 +41,9 @@ class PlatinumItem : public QQuickPaintedItem
     // slice of the panel first, as QMenu paints rows over its panel (the
     // text then blends with the same pixels).
     Q_PROPERTY(QRectF panel MEMBER m_panel NOTIFY panelChanged)
-    // Sliders: the groove and thumb orientation.
+    // Group box title bounds in the frame item's coordinates.
+    Q_PROPERTY(QRectF titleRect MEMBER m_titleRect NOTIFY titleRectChanged)
+    // Sliders and tool separators: orientation.
     Q_PROPERTY(bool horizontal MEMBER m_horizontal NOTIFY horizontalChanged)
     // Drawers: the window edge it slides from (Qt::Edge); its other sides
     // lie outside the window, so only the open side's frame is drawn.
@@ -86,6 +89,7 @@ Q_SIGNALS:
     void comboChanged();
     void shortcutColumnChanged();
     void panelChanged();
+    void titleRectChanged();
     void horizontalChanged();
     void edgeChanged();
     void drawsTextChanged();
@@ -106,6 +110,7 @@ private:
     bool m_first = false, m_last = false, m_combo = false, m_active = false;
     int m_shortcutColumn = 0;
     QRectF m_panel;
+    QRectF m_titleRect;
     bool m_horizontal = true;
     int m_edge = Qt::LeftEdge;
 };

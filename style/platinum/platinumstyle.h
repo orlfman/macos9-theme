@@ -8,6 +8,7 @@
 #pragma once
 
 #include <QProxyStyle>
+#include <QStyleOption>
 
 class QStyleOptionSlider;
 class QStyleOptionSpinBox;
@@ -83,6 +84,18 @@ constexpr int ToolTipFrame = 10;       // balloon outline to text (Mac pads ~12)
 // frame, option->rect including its 1 px shadow, filled with the palette's
 // Window color.
 constexpr QStyle::PrimitiveElement PE_PlatinumModalFrame = QStyle::PrimitiveElement(QStyle::PE_CustomBase + 1);
+
+// Shares the QWidget group box frame with a Quick control that lays out and paints its own title.
+constexpr QStyle::PrimitiveElement PE_PlatinumGroupFrame = QStyle::PrimitiveElement(QStyle::PE_CustomBase + 2);
+
+class GroupFrameOption : public QStyleOption
+{
+public:
+    enum { Type = SO_CustomBase + 1, Version = 1 };
+    GroupFrameOption() : QStyleOption(Version, Type) {}
+
+    QRect titleRect;
+};
 
 class Style : public QProxyStyle
 {

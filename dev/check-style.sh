@@ -209,6 +209,7 @@ section_check header-normal 343 154 598 1000 149
 check triangle-closed disclosure-triangles.png@108,194,17,17 360,1040,17,17
 check triangle-open disclosure-triangles.png@108,270,17,17 390,1040,17,17
 check separator appearance-3-fonts-clean.png@600,400,100,4 360,1080,100,4
+check size-grip window-simpletext.png@1139,919,13,13 420,1220,13,13
 
 # Bevel buttons outside their icons: large (controls-monitors.png, 38x40,
 # 3 px bands; its icons reach the 4th column) normal and selected, small
