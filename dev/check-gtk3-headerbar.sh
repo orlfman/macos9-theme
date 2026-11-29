@@ -1,7 +1,9 @@
 #!/bin/bash
 # GTK 3 header bar stripe gaps with Lutris-like app widgets (#261) and the
 # popover menu (#262), notebook tab scroll arrows (#263) and spin buttons
-# (#267), in a disposable HOME and Broadway display.
+# (#267), stripe sharpness at every bar makeup and Platinum switches
+# (#361-365, #367, default font and SF Pro Text 10, 18 and 20), in a disposable HOME and
+# Broadway display.
 # SPDX-License-Identifier: BSD-2-Clause
 set -euo pipefail
 dev=$(dirname "$(realpath "$0")")
@@ -25,4 +27,8 @@ timeout 60 python3 -I "$dev/gtk3-notebook-arrows.py" "$root/notebook.png" "$root
     2>> "$root/stderr.log" | tee -a "$root/verdict.log" || rc=1
 timeout 60 python3 -I "$dev/gtk3-spinbutton.py" "$root/spin.png" "$root/home/.local/share/themes/Platinum" \
     2>> "$root/stderr.log" | tee -a "$root/verdict.log" || rc=1
+for font in "" "SF Pro Text 10" "SF Pro Text 18" "SF Pro Text 20"; do
+    timeout 60 python3 -I "$dev/gtk3-headerbar-stripes.py" "$root/stripes-${font// /-}-" \
+        "$root/home/.local/share/themes/Platinum" ${font:+"$font"} 2>> "$root/stderr.log" | tee -a "$root/verdict.log" || rc=1
+done
 exit "$rc"
