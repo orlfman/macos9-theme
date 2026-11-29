@@ -371,6 +371,81 @@ checkbutton > check:indeterminate:disabled {
   background-image: -gtk-scaled(url("assets/check-mixed-disabled.png"), url("assets/check-mixed-disabled@2.png"));
 }
 
+/* --- Switches (#362): drawn as the Platinum check box, as in the GTK 4
+ * theme and the Qt Quick style. Mac OS 9 has no switch. GTK 3 paints its
+ * I and O state glyphs as text in the switch's color, so the color is
+ * transparent and the slider is hidden. GTK 3 sizes a switch at least 32x16
+ * whatever its min sizes, font or slider say (measured), so negative margins
+ * bring the box GTK draws back to the check box's 14x12 (32 - 2*9,
+ * 16 - 2*2). An app may allocate more (a switch filling a grid column):
+ * place the sprite at the start edge, 9 px into the drawn box (#365), so
+ * it is sharp at any width. Vertically it is centered, so it lines up with
+ * its label in a tall row such as Lutris Accounts (#369, user decision).
+ * GTK 3 can't round an image position: at an odd allocation height the
+ * sprite lands on a half pixel and is slightly soft (#367, accepted). The
+ * natural 12 px height and any even height are exact. --- */
+switch {
+  min-width: 0;
+  min-height: 0;
+  margin: -2px -9px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  outline: none;
+  color: transparent;
+  background-color: transparent;
+  background-repeat: no-repeat;
+  background-position: 9px center;
+  background-size: 14px 12px;
+  background-image: -gtk-scaled(url("assets/check-off.png"), url("assets/check-off@2.png"));
+  transition: none;
+}
+
+switch:dir(rtl) {
+  background-position: calc(100% - 9px) center;
+}
+
+switch:checked {
+  background-image: -gtk-scaled(url("assets/check-on.png"), url("assets/check-on@2.png"));
+}
+
+switch:disabled {
+  background-image: -gtk-scaled(url("assets/check-off-disabled.png"), url("assets/check-off-disabled@2.png"));
+}
+
+switch:checked:disabled {
+  background-image: -gtk-scaled(url("assets/check-on-disabled.png"), url("assets/check-on-disabled@2.png"));
+}
+
+switch:focus {
+  outline-style: solid;
+  outline-width: 1px;
+  outline-color: @platinum_focus;
+  outline-offset: 1px;
+}
+
+switch:backdrop:focus {
+  outline: none;
+}
+
+switch slider,
+switch:hover slider,
+switch:checked slider,
+switch:disabled slider,
+switch:backdrop slider {
+  min-width: 7px;
+  min-height: 12px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  outline: none;
+  background: none;
+  transition: none;
+}
+
 /* --- Radio buttons (measured 12x12 sprites) --- */
 radiobutton {
   min-height: 18px;
@@ -1897,6 +1972,15 @@ window.popup decoration {
   box-shadow: none;
 }
 
+/* #361, #363: the stripes are the measured 12 rows (6 white + #777777
+ * pairs) centered in the bar at any height. A centered 12 px image lands on
+ * a half pixel whenever the background area (bar height minus the 1 px
+ * bottom border) is odd, and GTK 3 has no round(), so the band is a
+ * gradient over the whole area instead: GTK 3 samples gradients at pixel
+ * centers, so each row takes one color. The stops sit 1/8 px past the
+ * centered positions, so no stop meets a pixel center at 1x or 2x; an odd
+ * area puts the extra row above the band. The bar keeps the app's own
+ * height (Lutris Preferences is 36 px on Global options, 43 px elsewhere). */
 headerbar,
 .titlebar:not(headerbar) {
   min-height: 24px;
@@ -1904,9 +1988,23 @@ headerbar,
   margin: 0;
   color: @platinum_fg;
   background-color: @platinum_bg_alt;
-  background-image: -gtk-scaled(url("assets/headerbar-stripes.png"), url("assets/headerbar-stripes@2.png"));
-  background-repeat: repeat-x;
-  background-position: left center;
+  background-image: linear-gradient(to bottom,
+    transparent calc(50% - 5.875px),
+    #ffffff calc(50% - 5.875px), #ffffff calc(50% - 4.875px),
+    #777777 calc(50% - 4.875px), #777777 calc(50% - 3.875px),
+    #ffffff calc(50% - 3.875px), #ffffff calc(50% - 2.875px),
+    #777777 calc(50% - 2.875px), #777777 calc(50% - 1.875px),
+    #ffffff calc(50% - 1.875px), #ffffff calc(50% - 0.875px),
+    #777777 calc(50% - 0.875px), #777777 calc(50% + 0.125px),
+    #ffffff calc(50% + 0.125px), #ffffff calc(50% + 1.125px),
+    #777777 calc(50% + 1.125px), #777777 calc(50% + 2.125px),
+    #ffffff calc(50% + 2.125px), #ffffff calc(50% + 3.125px),
+    #777777 calc(50% + 3.125px), #777777 calc(50% + 4.125px),
+    #ffffff calc(50% + 4.125px), #ffffff calc(50% + 5.125px),
+    #777777 calc(50% + 5.125px), #777777 calc(50% + 6.125px),
+    transparent calc(50% + 6.125px));
+  background-repeat: no-repeat;
+  background-position: 0 0;
   border: none;
   border-radius: 0;
   border-bottom: 1px solid @platinum_border;
@@ -1961,6 +2059,51 @@ headerbar:backdrop :not(.linked):not(spinbutton) > button:not(.titlebutton),
 headerbar:backdrop :not(.linked) > entry,
 headerbar:backdrop :not(.linked) > spinbutton,
 headerbar:backdrop .linked {
+  box-shadow: none;
+}
+
+/* Labels and switches an app packs into the bar (Lutris's "Advanced" label
+ * and switch, #361/#362) sit on the face too. Only direct children of the
+ * bar or of a plain box in it, so a button's own label keeps its bevel. The
+ * switch's box reaches 9 px into its neighbours' space (the negative
+ * margins above), so it gets no shadow or background color; a face layer
+ * under the sprite, 14x12 like it, keeps the stripes out of the check
+ * mark's transparent overhang. The label's 6 px shadow covers the gap to
+ * the switch, the next button's own shadow the other side. The backdrop
+ * bar is flat #DDDDDD, so there the switch keeps the plain sprite. */
+headerbar > label,
+headerbar > box > label {
+  background-color: @platinum_bg_alt;
+  box-shadow: 6px 0 0 0 @platinum_bg_alt, -6px 0 0 0 @platinum_bg_alt;
+}
+
+headerbar:not(:backdrop) > switch,
+headerbar:not(:backdrop) > box > switch {
+  background-image: -gtk-scaled(url("assets/check-off.png"), url("assets/check-off@2.png")),
+    linear-gradient(@platinum_bg_alt, @platinum_bg_alt);
+}
+
+headerbar:not(:backdrop) > switch:checked,
+headerbar:not(:backdrop) > box > switch:checked {
+  background-image: -gtk-scaled(url("assets/check-on.png"), url("assets/check-on@2.png")),
+    linear-gradient(@platinum_bg_alt, @platinum_bg_alt);
+}
+
+headerbar:not(:backdrop) > switch:disabled,
+headerbar:not(:backdrop) > box > switch:disabled {
+  background-image: -gtk-scaled(url("assets/check-off-disabled.png"), url("assets/check-off-disabled@2.png")),
+    linear-gradient(@platinum_bg_alt, @platinum_bg_alt);
+}
+
+headerbar:not(:backdrop) > switch:checked:disabled,
+headerbar:not(:backdrop) > box > switch:checked:disabled {
+  background-image: -gtk-scaled(url("assets/check-on-disabled.png"), url("assets/check-on-disabled@2.png")),
+    linear-gradient(@platinum_bg_alt, @platinum_bg_alt);
+}
+
+headerbar:backdrop > label,
+headerbar:backdrop > box > label {
+  background-color: transparent;
   box-shadow: none;
 }
 
