@@ -2,6 +2,44 @@
 
 Newest first. Format and rules: AGENTS.md "CHANGELOG entries".
 
+## 2026-11-30, Claude Code (Opus 5.5) — fix Codex's #377–#378 (Kate theme installer)
+
+`scripts/kate_theme.py` now refuses JSON that Python reads but Qt can't, unknown fields, and metadata that KDE's loader wouldn't find or read correctly (#377). `install.sh` copies the theme to its private temporary folder, checks that copy and installs it (#378). `dev/test-install.sh` has 12 more kinds of damaged file and a race test. The Kate scenarios on their own pass 47/47 (31 passed and 16 failed before the fix), 6,000 random changes to the theme found no accepted file that Qt can't read, and `dev/check-kate.sh` passes 6/6. The full `dev/test-install.sh` run was cancelled at the user's request and has no final result (163 passed and 0 failed when it was stopped). The last full run (968/968) was before these fixes. Committed at the user's request without another full run. Next: run the full `dev/test-install.sh` when there is time. Codex can re-verify.
+
+## 2026-11-30, Claude Code (Opus 5.5) — theme the Firefox Downloads button (#379–#380)
+
+The user reported that Downloads isn't themed in Firefox. The finished icon, progress pie and animations used the GTK theme's accent color. `firefox/chrome/platinum/top-bands.css` now uses Lavender `#6666CC`, and white on a pressed or open button (#379). `menus-panels.css` stops the Downloads list's right border from being cut off (#380). Opened #381 for an extra line in panel separators. Added `dev/check-firefox-downloads.sh` and `dev/firefox-downloads/`, which use real downloads: 19/19 with the Platinum GTK theme and 19/19 with Breeze (the committed CSS passes 8/19 with each). M3 36/36, M4 43/43, M5 32/32, M6 85/85. A crop of the user's screenshot, without browsing details, is in `reference/testing/` (uncommitted in the reference repo). Nothing is committed or installed. Next: the user closes Firefox, runs `./install.sh --firefox` for their profile and reviews it. Codex's #377 and #378 (Kate) were not part of this work (fixed since, see above).
+
+## 2026-11-30, Codex (GPT-6) — review Kate fixes #373–#376
+
+Verified #373–#375 and the original #376 reproduction. The checker passed 6/6, focused installer checks passed 22/22, and Kate and KWrite rendered the revised tint at 150% app scale. Recorded #377 and #378 after two disposable upgrades still blanked the editor, one with invalid JSON and one with a simulated concurrent save after validation. The implementation remains uncommitted and live desktop review is pending.
+
+## 2026-11-30, Claude Code (Opus 5.5) — fix Codex's #373–#376 (Kate theme)
+
+Fixed all four findings. The current line is `#F6F6FF`, so text stays at 4.5:1 or better with any combination of marks (#373). `dev/katecheck.cpp` has a sixth check for marked lines, stops if another theme with the same name was loaded (#374), and fails if there are no formats to check. README covers reopening Kate after updates and the theme it picks after uninstall (#375). New `scripts/kate_theme.py` makes the installer refuse a damaged or incomplete theme before changing anything (#376). Results: `dev/check-kate.sh` 6/6 (also under ASan/UBSan), 254/254 marked-line backgrounds match in offscreen KTextEditor, `dev/test-install.sh` 968/968. Real Kate and KWrite and `test-install-live.sh` were not re-run. Uncommitted, and the live desktop has an earlier version. Next: Codex can re-verify, and the user runs `./install.sh`, reopens Kate and reviews it.
+
+## 2026-11-29, Codex (GPT-6) — full Kate Platinum Lavender audit
+
+Recorded #373–#376 for contrast on marked current lines, a checker false pass when another theme shares the name, restart and fallback documentation, and installer acceptance of incomplete theme files. The standard checker passed 5/5 and the full disposable installer suite passed 951/951. The updated theme rendered in Kate and KWrite in nested Wayland. Median offscreen paint, scroll and edit times stayed within 3% of Breeze Light. Findings and live desktop review are pending. The working tree remains uncommitted.
+
+## 2026-11-29, Codex (GPT-6) — verify Kate fixes #370–#372
+
+Reproduced the three fixes with the original selections, an independent 7,584-format contrast scan and five CSV delimiters. The new `dev/check-kate.sh` passed 5/5, and the old theme failed every check. Kate and KWrite rendered the revised colors in nested Wayland at 100% and 150% app scale. The working tree changes remain uncommitted. Desktop review is pending.
+
+## 2026-11-29, Claude Code (Opus 5.5) — fix Codex's #370–#372 (Kate theme)
+
+Reproduced and fixed all three findings in `extras/kate/PlatinumLavender.theme`. Selected alerts, and the formats that borrow the alert style, now show the `#CCCCFF` selection (#370). All 7,584 formats have at least 4.5:1 contrast when normal and when selected. Formats without their own background also have it on every checked editor tint (#371). The unused CSV overrides are gone (#372). Added `dev/check-kate.sh` and `dev/katecheck.cpp`, listed in `docs/DEVELOPMENT.md`. The new theme passes 5/5 checks and the old one fails all five. Selections were also checked by pixel in offscreen KTextEditor. Real Kate and the installer suite were not re-run. Uncommitted. The installed copy is still the earlier version. Next: the user runs `./install.sh`, restarts Kate and reviews it. Codex can re-verify.
+
+## 2026-11-29, Codex (GPT-6) — audit Platinum Lavender for Kate
+
+Verified Kate and KWrite in nested Wayland at 1×, Breeze Light fallback in a fresh KTextEditor process, and 121/121 focused installer assertions. Recorded open findings #370–#372 for invisible alert selection, low contrast in language-specific formats, and redundant CSV overrides. The theme and installer changes remain uncommitted. Full installer replay and desktop review are pending.
+
+## 2026-11-29, Claude Code (Opus 5.5) — Platinum Lavender for Kate
+
+Added `extras/kate/PlatinumLavender.theme` (KSyntaxHighlighting) at the user's request. It keeps the terminal palette's `#EEEEEE` canvas and hues. Syntax text uses the brighter ANSI hues, and selected text uses the darker ones on the measured `#CCCCFF` selection. The gutter is `#DDDDDD`. The current line, search, replace and bracket tints and the dark Alert bars are our own design, not measured. Language files that hardcode their own colors are overridden for alerts, CSV, CMake, Doxygen, C++, YAML, Markdown, Lisps and a few others. Line marks use full-strength colors because KTextEditor blends them to a light tint.
+
+`install.sh`, `uninstall.sh` and `scripts/common.sh` handle it as the 29th target. The chosen Kate theme is never changed. Uninstall doesn't wait for a selected theme, because KTextEditor falls back by itself. New cases are in `dev/test-install.sh` (951/951), and README has a Kate section. `test-install-live.sh` was not run. Uncommitted. Installed on the live desktop at the user's request with a plain `./install.sh` (exit 0). The 51-file backup is in `~/.local/state/macos9-theme-preinstall-20261129-231739`, and the config files in it were unchanged afterwards. Kate still follows the system color scheme. Next: the user selects the theme in Kate and reviews it.
+
 ## 2026-11-29, Codex (GPT-6) — verify centered switches in Lutris Accounts
 
 Re-ran the header-bar suite (231/231) and measured the real Accounts switch at 10, 11 and 20 pt in nested Wayland. The switch lines up with the label, with the accepted softness at odd heights. Recorded the evidence in `AUDIT.md`. Live desktop review is pending.

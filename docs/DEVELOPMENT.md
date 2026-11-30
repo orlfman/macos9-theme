@@ -176,6 +176,7 @@ style/quick/build.sh
 ```bash
 dev/check-quick.sh
 dev/check-tabs.sh
+dev/check-kate.sh
 ```
 
 ```bash
@@ -187,6 +188,7 @@ M9_QUICK=1 QSTYLE=Platinum dev/run.sh platinum breeze env QT_QUICK_BACKEND=softw
 the C++ item that paints with the QStyle) and links Kirigami's platform
 plugin for it (`style/build/plugins/kf6/kirigami/platform/Platinum.so`).
 `M9_QUICK=1` with `QSTYLE=Platinum` makes `dev/run.sh` use it.
+`dev/check-kate.sh` (6 checks) checks the Kate theme against every format of every language in the installed KSyntaxHighlighting: 4.5:1 contrast for normal and selected text (and on the editor tints and every combination of line marks, for formats without their own background), the `#CCCCFF` selection everywhere, and no unused overrides. It also runs the installer's file check (`scripts/kate_theme.py`), and stops if KSyntaxHighlighting loads another theme with the same name. Run it again after a KDE Frameworks update. It doesn't render anything. The marked-line backgrounds copy KTextEditor 6.32's `paintTextLineBackground`, so compare them if that changes.
 `dev/check-tabs.sh` (50 checks) checks that bottom tabs are the top tabs upside down: tab faces in every state, the tab bar base, the pane, and whole tab widgets, plain and in document mode, at 1x to 2x (at 1.25x and 1.5x against the 1x mirror scaled the way Qt scales whole pixels), that tab titles stay out of close buttons top and bottom in both directions, that every tab part ignores an antialiasing painter at 1.25x to 1.75x, and that a Qt Quick footer TabBar (Kwi) is the header upside down.
 
 `dev/check-quick.sh` (43 checks) renders the Qt Quick menus (first and last row
@@ -328,6 +330,7 @@ dev/check-firefox-m3.sh
 dev/check-firefox-m4.sh
 dev/check-firefox-m5.sh
 dev/check-firefox-m6.sh
+dev/check-firefox-downloads.sh
 tools/check-firefox-selectors.py
 ```
 
@@ -354,6 +357,9 @@ Firefox `omni.ja` archives and checks the major version against
 32-check Milestone 5 robustness suite (selector checker + negative controls,
 version gate, keyboard focus across all chrome controls, and 150%/200% Wayland
 scaling crispness and zero-clipping checks in a `2400×1600` virtual KWin);
+`dev/check-firefox-downloads.sh` runs real downloads from a local server and
+checks the Downloads button and panel (19 checks each with the Platinum and
+Breeze GTK themes, because Firefox takes its default color from the GTK accent);
 `dev/check-firefox-m6.sh` runs the Milestone 6 throwaway-`HOME`
 installer and undo suite for `firefox/install.sh` and `firefox/uninstall.sh`
 (fresh and pre-customized profiles, `@charset`/`@namespace` ordering, post-install
