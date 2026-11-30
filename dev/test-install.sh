@@ -181,6 +181,7 @@ theme_files_gone() {
     local p
     shopt -s nullglob
     for p in "$home/.local/lib/macos9-theme" "$data"/plasma/*/platinum* "$data/color-schemes/Platinum.colors" "$data/konsole/PlatinumLavender.colorscheme" \
+        "$data/org.kde.syntax-highlighting/themes/PlatinumLavender.theme" \
         "$data/wallpapers/platinum-ribbon" "$data/wallpapers/platinum-lavender" "$data/wallpapers/platinum-waves" "$data/wallpapers/platinum-glass" "$data/wallpapers/platinum-nebula" "$data/wallpapers/platinum-finder-waves" "$data/wallpapers/platinum-ripples" \
         "$data/icons/WhiteSur-lavender" "$data/icons/WhiteSur-lavender-light" "$data/icons/WhiteSur-lavender-dark" \
         "$config/plasma-workspace/env/macos9-theme.sh" "$config"/plasma-workspace/env/macos9-theme-cleanup*.sh; do
@@ -209,6 +210,8 @@ check "Platinum's Window and View backgrounds stay light (qGray >= 192)" \
 # --------------------------------------------------------------------------
 fresh "dry runs, install, apply twice, uninstall"
 terminal_palette=$data/konsole/PlatinumLavender.colorscheme
+kate_theme=$data/org.kde.syntax-highlighting/themes/PlatinumLavender.theme
+printf '[KTextEditor Renderer]\nAuto Color Theme Selection=false\nColor Theme=Breeze Light\n' > "$config/katerc"
 printf '[Appearance]\nColorScheme=konsole:Vapor.colorscheme\n' > "$config/kwiterminalrc"
 kwriteconfig6 --file "$config/kdeglobals" --group KDE --key AutomaticLookAndFeel true
 kwriteconfig6 --file "$config/kdeglobals" --group KDE --key DefaultLightLookAndFeel org.kde.breezetwilight.desktop
@@ -222,6 +225,7 @@ check "install --dry-run says what it would do" grep -q "would copy your config 
 for id in platinum-ribbon platinum-lavender platinum-waves platinum-glass platinum-nebula platinum-finder-waves platinum-ripples; do
     check "install --dry-run lists $id" grep -Fq "would install $data/wallpapers/$id/" "$root/$n-dry.log"
 done
+check "install --dry-run lists the Kate theme" grep -Fq "would install $kate_theme" "$root/$n-dry.log"
 check "install --dry-run lists the terminal palette" grep -Fq "would install $terminal_palette" "$root/$n-dry.log"
 check "  and prints no errors (finding 42)" bash -c "! grep -qiE 'no such file|error' '$root/$n-dry.log'"
 run dry-apply "$project/install.sh" --apply --dry-run
@@ -259,9 +263,10 @@ for css in root.glob("*.css"):
 ' "$data/themes/Platinum/gtk-4.0"
 check "the Kwi and Konsole palette is installed byte for byte" cmp \
     "$project/extras/terminal/PlatinumLavender.colorscheme" "$terminal_palette"
+check "the Kate theme is installed byte for byte" cmp "$project/extras/kate/PlatinumLavender.theme" "$kate_theme"
 check "the global theme bundles the Platinum palette byte for byte" cmp \
     "$project/colors/Platinum.colors" "$data/plasma/look-and-feel/platinum.desktop/contents/colors"
-check "the record lists the 28 targets" test "$(grep -cE '^(file|dir|link)	' "$state/installed")" -eq 28
+check "the record lists the 29 targets" test "$(grep -cE '^(file|dir|link)	' "$state/installed")" -eq 29
 check "Kirigami's plugin link for the Qt Quick style points at KDE's" \
     bash -c "[[ \$(readlink '$home/.local/lib/macos9-theme/style/kf6/kirigami/platform/Platinum.so') == */kf6/kirigami/platform/org.kde.desktop.so ]]"
 check "the applet and translation are installed byte for byte" bash -c '
@@ -291,8 +296,8 @@ else
     echo "skip    the installed style plugin loads (build dev/build/styleshot first: dev/check-style.sh)"
 fi
 check "a second plain install exits 0" run install-2 "$project/install.sh"
-check "the record still lists 28 targets, nothing moved aside" \
-    bash -c "[[ \$(grep -cE '^(file|dir|link)	' '$state/installed') -eq 28 ]] && ! grep -q '^displaced' '$state/installed'"
+check "the record still lists 29 targets, nothing moved aside" \
+    bash -c "[[ \$(grep -cE '^(file|dir|link)	' '$state/installed') -eq 29 ]] && ! grep -q '^displaced' '$state/installed'"
 
 check "--apply exits 0" run apply env QT_PLUGIN_PATH="$plugins/style:$plugins/decoration" "$project/install.sh" --apply
 check "--apply preserves automatic switching and both assigned themes" bash -c '
@@ -303,6 +308,7 @@ check "--apply preserves automatic switching and both assigned themes" bash -c '
 check "--apply explains the next login for Qt Quick apps" grep -Fq 'Log out and back in for Qt Quick apps' "$root/$n-apply.log"
 check "--apply refreshed the copy (taken: apply)" grep -qx apply "$state/backup/TAKEN"
 check "--apply noted the absent ones" grep -qxP 'config\tkdedefaults' "$state/backup/ABSENT"
+check "--apply preserves the chosen Kate color theme" grep -qx 'Color Theme=Breeze Light' "$config/katerc"
 check "--apply preserves the chosen Kwi color scheme" grep -qx 'ColorScheme=konsole:Vapor.colorscheme' "$config/kwiterminalrc"
 check "--apply switched the global theme" grep -q "LookAndFeelPackage=platinum.desktop" "$config/kdeglobals"
 check "--apply set the widget style" grep -q "widgetStyle=Platinum" "$config/kdedefaults/kdeglobals"
@@ -346,6 +352,7 @@ next_login
 check "uninstall removed the theme's files" theme_files_gone
 check "uninstall removed the GTK theme and its empty parent" test ! -e "$data/themes"
 check "uninstall removed the empty terminal palette directory" test ! -e "$data/konsole"
+check "uninstall removed the empty Kate theme directories" test ! -e "$data/org.kde.syntax-highlighting"
 check "after the next login, the folders it made are gone too" bash -c "[[ ! -e '$home/.local/lib' && ! -e '$config/plasma-workspace' && ! -e '$data/plasma' ]]"
 check "uninstall removed the record" no_record_left
 kept=$(kept_dir)
@@ -361,7 +368,8 @@ check "  and puts the seed back" same "$seed" "$(config_state)"
 
 # --------------------------------------------------------------------------
 fresh "finding 4: things in the way of an install target are kept"
-mkdir -p "$data/color-schemes" "$data/plasma/desktoptheme/platinum" "$data/konsole"
+mkdir -p "$data/color-schemes" "$data/plasma/desktoptheme/platinum" "$data/konsole" "${kate_theme%/*}"
+printf '{"metadata":{"name":"Mine"}}' > "$kate_theme"
 printf 'mine' > "$data/color-schemes/Platinum.colors"
 printf '[General]\nDescription=My Platinum Lavender\n' > "$terminal_palette"
 mkdir -p "$data/themes/Platinum"
@@ -370,6 +378,7 @@ printf 'extra' > "$data/plasma/desktoptheme/platinum/extra.txt"
 before=$(snapshot)
 check "install exits 0" run install "$project/install.sh"
 check "the existing terminal palette was moved aside" grep -Fq $'displaced\t'"$terminal_palette"$'\t' "$state/installed"
+check "the existing Kate theme was moved aside" grep -Fq $'displaced\t'"$kate_theme"$'\t' "$state/installed"
 check "the existing color scheme was moved aside" grep -q "^displaced	$data/color-schemes/Platinum.colors	" "$state/installed"
 check "ours is in place" grep -q '^\[General\]' "$data/color-schemes/Platinum.colors"
 check "uninstall exits 0" run uninstall "$project/uninstall.sh"
@@ -749,7 +758,9 @@ printf '\n' >> "$data/plasma/look-and-feel/platinum.desktop/metadata.json"
 edited=$(sha256sum < "$data/plasma/look-and-feel/platinum.desktop/metadata.json")
 printf '# my own Platinum\n' > "$data/color-schemes/Platinum.colors"
 printf '[General]\nDescription=My edited terminal palette\n' > "$terminal_palette"
+printf '{"metadata":{"name":"My edit"}}' > "$kate_theme"
 check "uninstall exits 0" run uninstall "$project/uninstall.sh"
+check "  the edited Kate theme is still the user's" grep -Fqx '{"metadata":{"name":"My edit"}}' "$kate_theme"
 check "  the added file is still there" grep -qx mine "$data/plasma/desktoptheme/platinum/my-variant.svg"
 check "  the changed file is still there, as changed" bash -c "[[ \$(sha256sum < '$data/plasma/look-and-feel/platinum.desktop/metadata.json') == '$edited' ]]"
 check "  the edited terminal palette is still the user's" grep -qx 'Description=My edited terminal palette' "$terminal_palette"
@@ -2794,6 +2805,116 @@ check "retry removes the unselected palette" run terminal-retry "$project/uninst
 check "unselected palette is gone" test ! -e "$terminal_palette"
 check "Konsole profile is preserved" grep -qx 'ColorScheme=Breeze' "$data/konsole/Personal.profile"
 check "terminal retry removes the install record" no_record_left
+
+fresh "#376 a damaged Kate theme is refused before anything changes"
+check "install exits 0" run kate-good "$project/install.sh"
+damaged=$root/damaged-kate-project
+mkdir -p "$damaged/extras/kate"
+cp "$project/install.sh" "$damaged/install.sh"
+for name in apps colors cursors decoration gtk icons macos9-applet-bar plasma scripts style wallpapers; do
+    ln -sfn "$project/$name" "$damaged/$name"
+done
+ln -sfn "$project/extras/terminal" "$damaged/extras/terminal"
+before=$(snapshot)
+for damage in truncated empty not-an-object metadata-only missing-style missing-text-color missing-role bad-color bad-flag duplicate-key wrong-name \
+    nan infinity huge-number huge-integer deep-nesting nan-license nan-metadata huge-revision big-revision unknown-field metadata-brace metadata-decoy; do
+    python3 -I - "$project/extras/kate/PlatinumLavender.theme" "$damaged/extras/kate/PlatinumLavender.theme" "$damage" << 'PYEND'
+import json, sys
+source, target, damage = sys.argv[1:]
+text = open(source).read()
+theme = json.loads(text)
+if damage == "truncated":
+    text = '{"metadata":{"name":"Platinum Lavender","revision":1}'
+elif damage == "empty":
+    text = ""
+elif damage == "duplicate-key":
+    text = text.replace('"editor-colors": {', '"editor-colors": {"CurrentLine": "#000000",', 1)
+    assert text.count('"CurrentLine"') == 2
+# Python's decoder accepts these, but Qt's doesn't (#377).
+elif damage in ("nan", "infinity", "huge-number", "huge-integer", "deep-nesting", "unknown-field"):
+    value = {"nan": "NaN", "infinity": "-Infinity", "huge-number": "1e999", "huge-integer": "9" * 400,
+             "deep-nesting": "[" * 1100 + "]" * 1100, "unknown-field": "1"}[damage]
+    text = '{"extra": ' + value + "," + text.lstrip()[1:]
+elif damage in ("nan-license", "nan-metadata", "huge-revision", "big-revision"):
+    old, new = {"nan-license": ('"SPDX-License-Identifier: BSD-2-Clause"', "NaN"),
+                "nan-metadata": ('"revision": 1', '"x": NaN, "revision": 1'),
+                "huge-revision": ('"revision": 1', '"revision": ' + "9" * 400),
+                "big-revision": ('"revision": 1', '"revision": 2147483648')}[damage]
+    assert text.count(old) == 1
+    text = text.replace(old, new)
+else:
+    if damage == "not-an-object":
+        theme = []
+    elif damage == "metadata-only":
+        theme = {"metadata": theme["metadata"]}
+    elif damage == "missing-style":
+        del theme["text-styles"]["Normal"]
+    elif damage == "missing-text-color":
+        del theme["text-styles"]["Keyword"]["text-color"]
+    elif damage == "missing-role":
+        del theme["editor-colors"]["BackgroundColor"]
+    elif damage == "bad-color":
+        theme["custom-styles"]["Alerts"]["Alert Level 1"]["text-color"] = "white"
+    elif damage == "bad-flag":
+        theme["text-styles"]["Keyword"]["bold"] = "yes"
+    elif damage == "wrong-name":
+        theme["metadata"]["name"] = "Other"
+    # Valid JSON, but KDE reads the metadata from the first "metadata" in the
+    # text up to the next closing brace (#377).
+    elif damage == "metadata-brace":
+        theme["metadata"]["license"] = "}"
+    elif damage == "metadata-decoy":
+        theme["custom-styles"]["metadata"] = {"x": {"bold": True}}
+        theme = dict(reversed(theme.items()))
+    else:
+        sys.exit(f"unknown damage {damage}")
+    text = json.dumps(theme)
+open(target, "w").write(text)
+PYEND
+    check "  $damage is refused" bash -c '! "$1" > "$2" 2>&1 && grep -Fq "Kate theme is damaged or incomplete; nothing was installed" "$2"' \
+        _ "$damaged/install.sh" "$root/kate-$damage.log"
+done
+check "  a dry run refuses it too" bash -c '! "$1" --dry-run > "$2" 2>&1 && grep -Fq "Kate theme is damaged" "$2"' \
+    _ "$damaged/install.sh" "$root/kate-damaged-dry.log"
+check "  no traceback is shown" bash -c '! grep -Fq Traceback "$1"/kate-*.log' _ "$root"
+check "  the working installation is unchanged" same "$before" "$(snapshot)"
+cp "$project/extras/kate/PlatinumLavender.theme" "$damaged/extras/kate/"
+check "  the same checkout installs with the intact theme" run kate-intact "$damaged/install.sh"
+check "  uninstall exits 0" run kate-damaged-uninstall "$project/uninstall.sh"
+
+fresh "#378 the Kate theme that was checked is the one installed"
+check "install exits 0" run kate-race-good "$project/install.sh"
+mkdir -p "$root/kate-race-bin"
+cat > "$root/kate-race-bin/python3" << 'PYSH'
+#!/bin/bash
+# A save to the checkout right after the installer's check has passed.
+"$M9_REAL_PYTHON" "$@" || exit
+if [[ ${2:-} == */kate_theme.py && ${3:-} == validate ]]; then
+    printf '{"metadata":{"name":"Platinum Lavender","revision":1}' > "$M9_RACE_THEME.next"
+    mv -- "$M9_RACE_THEME.next" "$M9_RACE_THEME"
+fi
+PYSH
+chmod +x "$root/kate-race-bin/python3"
+for mode in update fresh-install; do
+    cp "$project/extras/kate/PlatinumLavender.theme" "$damaged/extras/kate/"
+    [[ $mode == update ]] || check "  uninstall first" run kate-race-uninstall "$project/uninstall.sh"
+    check "  $mode exits 0" run "kate-race-$mode" env PATH="$root/kate-race-bin:$PATH" M9_REAL_PYTHON="$(command -v python3)" \
+        M9_RACE_THEME="$damaged/extras/kate/PlatinumLavender.theme" "$damaged/install.sh"
+    check "  the checkout's theme did change during the $mode" \
+        bash -c '[[ $(stat -c %s "$1") -eq 53 ]]' _ "$damaged/extras/kate/PlatinumLavender.theme"
+    check "  the $mode installed the theme that was checked" cmp "$project/extras/kate/PlatinumLavender.theme" "$kate_theme"
+    check "  its recorded checksum matches" grep -Fqx $'sum\t'"$kate_theme"$'\t'"$(sha256sum < "$kate_theme" | cut -d' ' -f1)" "$state/installed"
+done
+check "  uninstall removes it" run kate-race-end "$project/uninstall.sh"
+check "  nothing is left of it" test ! -e "$kate_theme"
+
+fresh "a selected Kate theme doesn't hold up uninstall"
+printf '[KTextEditor Renderer]\nAuto Color Theme Selection=false\nColor Theme=Platinum Lavender\n' > "$config/katerc"
+check "install exits 0" run kate-install "$project/install.sh"
+check "uninstall exits 0" run kate-uninstall "$project/uninstall.sh"
+check "the Kate theme is gone (Kate then follows the app palette)" test ! -e "$kate_theme"
+check "Kate's settings are left alone" grep -qx 'Color Theme=Platinum Lavender' "$config/katerc"
+check "no install record is left" no_record_left
 
 fresh "terminal palette selection with a restorable original"
 mkdir -p "$data/konsole"

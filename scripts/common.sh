@@ -177,6 +177,10 @@ sound_theme_root=${M9_SOUND_ROOT:-$here}
 sound_theme_state=$state/sound-theme.json
 terminal_scheme=PlatinumLavender.colorscheme
 terminal_scheme_path=$data/konsole/$terminal_scheme
+# KTextEditor picks a theme for the application palette when the selected one
+# is gone, so unlike the terminal palette this one never has to wait in uninstall.sh.
+kate_theme=PlatinumLavender.theme
+kate_theme_path=$data/org.kde.syntax-highlighting/themes/$kate_theme
 plasma_theme=platinum
 piece_id=platinum.menubarpiece
 trash_id=platinum.trash
@@ -200,6 +204,7 @@ targets=(
     "file	$env_script"
     "file	$data/color-schemes/$scheme_name.colors"
     "file	$terminal_scheme_path"
+    "file	$kate_theme_path"
     "dir	$gtk_theme_dir" # legacy whole-theme installs
     "dir	$gtk_theme_dir/gtk-3.0"
     "dir	$gtk_theme_dir/gtk-4.0"

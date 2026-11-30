@@ -30,6 +30,7 @@ desktop.
 - **Lavender icons** built from the WhiteSur icon theme, **black Mac style
   cursors**, and **seven 4K wallpapers**.
 - **A terminal color scheme** (Platinum Lavender) for Konsole and Kwi.
+- **A matching color theme for Kate** and KWrite, also called Platinum Lavender.
 - **An optional Firefox theme** laid out like Internet Explorer 5 for Mac.
 
 ## What you need
@@ -186,6 +187,15 @@ matter which GTK theme you picked.
 
 Pick **Platinum Lavender** in the Appearance tab of your Konsole profile, or
 in Kwi under Settings, Appearance, Terminal Color Scheme.
+
+### Kate colors
+
+In Kate's settings, open Color Themes and change the theme from Follow System
+Color Scheme to **Platinum Lavender**. It works the same way in KWrite. It
+uses the same gray background and colors as the terminal scheme. After an
+update, close and reopen Kate or KWrite to see the changes. If you uninstall
+while it's selected, they pick a theme that fits your app colors the next time
+you open them, usually Breeze Light or Breeze Dark.
 
 ### Apple logo on the menu
 

@@ -8,7 +8,8 @@
 #   - Platinum Global Menu and a Plasma login script for the plugins
 #     (~/.config/plasma-workspace/env/macos9-theme.sh)
 #   - the Platinum color scheme, Plasma style, menu bar piece widget,
-#     the Platinum Lavender terminal palette for Kwi and Konsole,
+#     the Platinum Lavender terminal palette for Kwi and Konsole, the
+#     matching color theme for Kate and KWrite,
 #     WhiteSur Lavender icon themes, bundled cursors, and the Platinum
 #     global theme (menu bar, dock, and wallpaper), and the named GTK 3 and 4 theme
 # Run it again to update. When Platinum is not your active global theme,
@@ -162,6 +163,18 @@ python3 -I "$here/scripts/gtk_theme.py" validate "$gtk_source" || die "GTK 3 and
 terminal_scheme_source=$here/extras/terminal/$terminal_scheme
 [[ -r $terminal_scheme_source && -f $terminal_scheme_source ]] ||
     die "couldn't find the Platinum Lavender terminal palette at $terminal_scheme_source; nothing was installed"
+
+kate_theme_source=$here/extras/kate/$kate_theme
+[[ -r $kate_theme_source && -f $kate_theme_source ]] ||
+    die "couldn't find the Platinum Lavender Kate theme at $kate_theme_source; nothing was installed"
+# Check a private copy and install that copy, so a change to the checkout
+# while this runs can't install a file that wasn't checked (AUDIT.md #378).
+[[ -n $build ]] || build=$(mktemp -d)
+kate_theme_checked=$build/$kate_theme
+cp -- "$kate_theme_source" "$kate_theme_checked" ||
+    die "couldn't copy the Platinum Lavender Kate theme from $kate_theme_source; nothing was installed"
+python3 -I "$here/scripts/kate_theme.py" validate "$kate_theme_checked" ||
+    die "the Platinum Lavender Kate theme is damaged or incomplete; nothing was installed. The file is $kate_theme_source"
 
 # Verify WhiteSur Lavender builder, custom icon layer, and upstream source
 # before touching anything, even on a dry run (AUDIT.md #110).
@@ -516,6 +529,8 @@ fi
 say "Installed the Platinum GTK 3 and GTK 4 theme. To use it for one app, launch it with GTK_THEME=Platinum."
 place_file "$terminal_scheme_source" "$terminal_scheme_path" 644
 say "Installed the Platinum Lavender terminal palette for Kwi and Konsole"
+place_file "$kate_theme_checked" "$kate_theme_path" 644
+say "Installed the Platinum Lavender color theme for Kate and KWrite"
 place_dir "$here/plasma/platinum" "$data/plasma/desktoptheme/$plasma_theme"
 drop_plasma_caches
 say "Installed the Plasma style \"Platinum\""

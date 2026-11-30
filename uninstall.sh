@@ -944,7 +944,7 @@ if ((!dry_run)); then
 else
     plan "remove the install record $manifest"
 fi
-say "Removed the Platinum style (widgets and Qt Quick), decoration, color scheme, Plasma style, global theme, global menu, wallpapers, cursors, icons, GTK 3 and GTK 4 theme, terminal palette and login script"
+say "Removed the Platinum style (widgets and Qt Quick), decoration, color scheme, Plasma style, global theme, global menu, wallpapers, cursors, icons, GTK 3 and GTK 4 theme, terminal palette, Kate color theme and login script"
 if ((shell_failed)); then
     warn "$shell_failed_message"
     exit 1
