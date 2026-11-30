@@ -198,6 +198,20 @@
       fill: var(--m9-white) !important;
     }
 
+    /* Downloads button: Firefox paints its finished icon, progress pie and
+     * animations in the attention color, by default the GTK theme's accent
+     * (AUDIT #379). Lavender #6666CC keeps that cue apart from the #333399
+     * icons. Only this button: elsewhere the color also lands on #333399 rows. */
+    #downloads-button {
+      --toolbarbutton-icon-fill-attention: var(--m9-lav-focus) !important;
+    }
+    /* Its parts have their own colors, so the white ink has to reach them too.
+     * Set below the button, away from menus other buttons contain. */
+    &:not([popup-window], [mini-window]) #nav-bar #downloads-button:not([disabled]):is(:hover:active, [open="true"], [checked="true"]) > .toolbarbutton-badge-stack {
+      --toolbarbutton-icon-fill: var(--m9-white) !important;
+      --toolbarbutton-icon-fill-attention: var(--m9-white) !important;
+    }
+
     /* Button state: Keyboard Focus (measured 2 px #6666CC ring) */
     &:not([popup-window], [mini-window]) #nav-bar .toolbarbutton-1:focus-visible {
       outline: 2px solid var(--m9-lav-focus) !important;

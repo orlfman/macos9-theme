@@ -168,6 +168,9 @@
       background: var(--m9-white) !important;
       border: 1px solid var(--m9-black) !important;
       margin: 4px !important;
+      /* Firefox's 100% plus the margins cut off the right border (AUDIT #380). */
+      box-sizing: border-box !important;
+      min-width: calc(100% - 8px) !important;
     }
     #downloadsPanel #downloadsListBox > richlistitem {
       border-radius: 0 !important;
