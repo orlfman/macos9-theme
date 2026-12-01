@@ -2,6 +2,43 @@
 
 Newest first. Format and rules: AGENTS.md "CHANGELOG entries".
 
+## 2026-12-01, Claude Code (Claude Opus 5.5) — verify Global Menu fixes #438–#439
+
+Verification only, no component code changed and no new findings. Release (no warnings) and ASan/UBSan suites passed 9/9 each, and the model and fallback tests each passed 10 runs in a row. Codex's new tests failed on Gemini's versions in the 3 expected icon cases and the restart timeout case. Eight sanitizer probe modes had no reports. The search and heading-switch speedups are unchanged. Probe: `dev/build/global-menu-verify-438.4hG8dE/` (ignored by git).
+
+#436 is accepted for now by the user on 2026-12-01 ("its fine, for now"); no code changed for it.
+
+Left: install, live desktop review, and committing when asked. The fixes and docs are uncommitted, including the new `plasma/globalmenu/src/batchmenu.h`.
+
+## 2026-12-01, Codex (GPT-6) — fix Global Menu icon updates and restart timeout
+
+Fixed #438 in the dbusmenu importer and its model tests. Full layouts and property signals select the icon from the current name and data. Name removal falls back to the PNG, including on KDE titles. Fixed #439 in `desktopfallback.cpp` and its tests. Restart Plasma Shell stops after a systemd query timeout. The fake programs verified the missing-unit and found-unit dispatches.
+
+Release with `-Werror` and ASan/UBSan each passed 9/9. The pre-fix checks reproduced the name-removal and timeout failures. Source, tests and project logs are uncommitted. Live desktop review is pending.
+
+## 2026-12-01, Claude Code (Claude Opus 5.5) — verify Global Menu fixes #432–#435 and #437 (#438–#439)
+
+Verification only, no component code changed. The reported cases are fixed. Release (no warnings) and ASan/UBSan suites passed 9/9 each, and 8 sanitizer probe modes had no reports. Heading switches took under 1 ms (median) and search steps under 10 ms with paint, both offscreen. Corrected the #433 evidence: the audit's "Cut" item was disabled, and an enabled one confirmed both the bug and the fix. Opened #438 and #439 (P3). Gemini's nested Wayland checks weren't rerun. Probe: `dev/build/global-menu-verify-432.cSr9BZ/` (ignored by git).
+
+Left: fix #438–#439 (any agent with the plasma claim), the user's decision on #436, and live desktop review. The fixes and docs are uncommitted.
+
+## 2026-12-01, Antigravity (Gemini 4 Carbon) — fix Platinum Global Menu findings #432–#435 and #437
+
+Fixed `#432`, `#433`, `#434`, `#435`, and `#437` in `plasma/globalmenu/` (`third_party/libdbusmenuqt/dbusmenuimporter.cpp`, `src/batchmenu.h`, `src/appmenumodel.cpp`, `src/appmenuapplet.cpp`, `src/desktopfallback.cpp`) and added regression tests in `tests/appmenumodeltest.cpp`, `tests/appmenuapplettest.cpp`, and `tests/desktopfallbacktest.cpp` (also synced into `dev/build/global-menu-audit-432.xmeA3Z/src/` preserving its `probe` target, `appmenuapplet.h` access change, and baseline logs):
+- **#432:** Recreate imported `QAction`s (retiring owned submenus/descendants) when `type`, `toggle-type`, `children-display`, or `x-kde-title` changes, and reset omitted mutable properties to their dbusmenu defaults on `GetLayout` refresh.
+- **#433:** Strip single `&` mnemonic markers while keeping `&&` as literal `&` before matching in `AppMenuModel::insertSearchActionsIntoMenu()`.
+- **#434:** Cap displayed search results at 50, skip rebuilding when the matched action list is unchanged, and batch `QMenu` updates via `BatchMenu` (Platinum `setText()` for `"c"` / `"co"` / `"com"` / `""` dropped from `53.2 / 81.3 / 75.4 / 36.8 ms` at `N=15`, `240.5 / 441.8 / 442.9 / 216.6 ms` at `N=40`, and `869.7 / 1707.5 / 1707.8 / 839.9 ms` at `N=80` to `4.6 / 0.0 / 0.0 / 0.1 ms`, `3.2 / 0.0 / 0.0 / 0.1 ms`, and `4.5 / 0.0 / 0.0 / 0.1 ms`).
+- **#435:** Batch `restoreSourceMenu()` and `trigger()` action moves on `m_popupMenu` via `BatchMenu` and resize via `resize(sizeHint())` so the popup stays mapped with its Wayland grab while recalculating layout once per switch (Platinum median / p95 dropped from `1.66 / 1.89 ms` at `N=10`, `13.88 / 15.25 ms` at `N=30`, and `61.18 / 62.16 ms` at `N=100` to `0.29 / 0.50 ms`, `0.27 / 0.33 ms`, and `0.82 / 1.03 ms`; Fusion `N=30` dropped from `13.49 / 13.88 ms` to `0.26 / 0.28 ms`).
+- **#437:** Short-circuit `restartShellAvailable()` when `plasmashell` is in `PATH`, discard `systemctl` output via `QProcess::nullDevice()`, and bound `waitForFinished(500)` with `kill()` in both `restartShellAvailable()` and `restartShell()`.
+
+Checks: `#432` and `#433` regression tests confirmed failing on the unpatched code; patched Release (`-Werror` + extra warnings, 0 warnings) passed CTest **9/9** and 20× repeat **40/40**; ASan/UBSan (`detect_leaks=0`) passed CTest **9/9** plus **6/6** audit probes with 0 reports; nested `kwin_wayland --virtual` verified dual-output grab/heading-switch/lazy-edge clamping and live `plasmashell` + Dolphin interaction (`#415–#418, #420, #421, #423, #424, #426–#435`); `dev/check-plasma.sh` **19/19**; `plasmawindowed --smoke-test` OK. Left: `#436` (waits on user decision), `./install.sh`, `plasmashell` restart, live desktop review, and commit when requested. All changes remain uncommitted.
+
+## 2026-12-01, Claude Code (Claude Opus 5.5) — audit Platinum Global Menu (#432–#437)
+
+Audit only, no component code changed. Added #432–#437 (3 P2, 3 P3) to `AUDIT.md` and updated the `PLAN.md` status. Release (0 warnings) and ASan/UBSan suites passed 9/9 each. Six probe modes ran under the sanitizers with no reports. Heap use levelled off over repeated focus switches and open/close cycles. Timings came from offscreen Qt with synthetic exporters. Wayland latency and real app menus weren't tested. Probe: `dev/build/global-menu-audit-432.xmeA3Z/` (ignored by git).
+
+Left: fix #432–#435 and #437 (any agent with the plasma claim), the user's decision on #436, and live desktop review. These doc edits are uncommitted.
+
 ## 2026-12-01, Codex (GPT-6.2 Sol) — audit Gemini’s global-menu fix #431
 
 Verified the out-of-order reply fix and its negative control. Release and sanitizer suites passed 9/9 each. The model test passed ten consecutive runs, and a scratch fixture also passed revision rollover and heading ID reuse. Live desktop review is pending.
