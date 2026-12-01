@@ -1,9 +1,32 @@
 # Plan: About This Computer
 
-Written 2026-11-26 by Claude Code (Opus 5.5) at the user's request. Design
-only: nothing built yet, no claim taken. The user prefers this and the
-Control Strip over a fake window shade (KWin removed shading on Wayland in
-2025; a script could only imitate it).
+Written 2026-11-26 by Claude Code (Opus 5.5) at the user's request. The user
+prefers this and the Control Strip over a fake window shade (KWin removed
+shading on Wayland in 2025).
+
+## Standalone build
+
+The first C++ Qt 6 Widgets build has the Tux and distro header, a three-column
+system memory summary and a native table with application icons and memory
+bars. It uses the Plasma session's widget style and window decoration. The
+collector samples on a worker thread every two seconds while the window is
+visible and restored. The application owns a D-Bus name scoped to the
+graphical session.
+
+Run these commands from the repository root to build and test in the sandbox.
+
+```bash
+cmake -S apps/about-this-computer -B dev/build/about-this-computer -G Ninja
+cmake --build dev/build/about-this-computer
+ctest --test-dir dev/build/about-this-computer --output-on-failure
+decoration/build.sh
+style/build.sh
+M9_DECORATION=platinum QSTYLE=Platinum dev/app-test.sh about-this-computer \
+  "$PWD/dev/build/about-this-computer/about-this-computer" platinum
+```
+
+The executable name in this command is provisional. Installation, removal,
+and the Kicker entry follow the choice of executable and desktop-file names.
 
 ## Goal
 
@@ -36,7 +59,7 @@ about x 178–656, y 292–571; measure properly first, see Order of work).
 | Built-in Memory: 512 MB | Total RAM | `MemTotal` in `/proc/meminfo` |
 | Virtual Memory: 513 MB used on Mac OS | Swap total and where it lives (below) | `/proc/swaps` |
 | Largest Unused Block: 479.7 MB | Available memory | `MemAvailable` in `/proc/meminfo` |
-| Mac OS ROM 9.2.1 (right column, top) | `Linux <kernel release>` | `uname()` |
+| Mac OS ROM 9.2.1 (right column, top) | `Linux <kernel release>` | `/proc/sys/kernel/osrelease` |
 | ™ & © Apple Computer, Inc. (right column, bottom) | `KDE Plasma <version>` | `X-KDE-PluginInfo-Version` in `plasma.desktop` under `$XDG_DATA_DIRS/wayland-sessions` or `xsessions` (upstream file, so every distro has it; 6.8.3 here); fall back to `plasmashell --version` |
 | App list: icon, name, size, bar | Running apps plus one system row (below) | cgroups and `/proc/<pid>/smaps_rollup` |
 
@@ -61,8 +84,7 @@ and that credit in the component folder and README credits. **Downloaded
 2026-11-26** at the user's request: `apps/about-this-computer/tux/sit3-shine.7.gif`
 (327×360 GIF with transparency, the Internet Archive copy since the
 original page is gone), with source, checksum and terms in `CREDITS.md`
-there. The README credit is still to add. The os-release `LOGO` key is
-not used.
+there. The README also credits Larry Ewing and The GIMP.
 
 ### Virtual Memory line
 
@@ -75,12 +97,13 @@ breakdown in a tooltip. None: `Off`. (This machine has zram 62 GB plus a
 
 - **Grouping.** On systemd systems Plasma starts each app in its own
   cgroup under `user@<uid>.service/app.slice`: `app-<id>@<uuid>.service`
-  or `app-<id>-<pid>.scope` (seen here for Dolphin, Firefox, Claude,
-  Chromium). Unescape `\x2d`, drop the `@…`/`-<pid>` suffix, and merge
-  entries with the same id. Recognise `app-flatpak-<id>-<n>.scope` and
-  Ubuntu's `snap.<snap>.<app>-<uuid>.scope`. Skip `@autostart` services,
-  D-Bus activated slices (`app-dbus…`) and ids with no visible desktop
-  file, so the list shows apps the user opened, like OS 9's.
+  or `app-<id>-<instance>.scope`, including units in nested slices. Decode
+  systemd's hex escapes and merge entries with the same ID. Match the full
+  ID first, then try launcher prefixes, including multi-dash prefixes.
+  Recognize Flatpak's launcher prefix and Snap's dot and dash UUID suffixes. Skip
+  autostart units, D-Bus helper slices and their descendants, and non-app
+  service units. Use process ancestry and desktop-launcher identity to
+  connect split app scopes to visible desktop entries.
 - **Measure.** Sum PSS (`Pss:` in `/proc/<pid>/smaps_rollup`) over the
   group's `cgroup.procs`, recursively. Not `memory.current`, which counts
   page cache: for Firefox here it read 2.47 GiB against 1.9 GiB PSS (2026-11-26).
@@ -88,28 +111,33 @@ breakdown in a tooltip. None: `Off`. (This machine has zram 62 GB plus a
 - **Name and icon** from `<id>.desktop` in `$XDG_DATA_DIRS/applications`
   (which includes Flatpak's export directories): `Name` and `Icon`.
 - **System row.** One row named after the distro (`PRETTY_NAME`) with a
-  small Tux, like OS 9's "Mac OS" row: `MemTotal − MemAvailable − Σ apps`,
-  clamped at 0.
+  small Tux. Estimate its memory as `MemTotal − MemAvailable − Σ (Pss −
+  Pss_File)`, clamped at 0. App rows still show full PSS. File-backed PSS
+  is omitted from the subtraction because available memory already
+  accounts for reclaimable file cache.
 - **Order.** Alphabetical, system row included, as in the capture.
 - **Bars.** Share of `MemTotal` (decision 2). On a 64 GB machine most bars
   will be short (Firefox at 1.9 GB is about 3%), so give any non-zero value
   at least one filled pixel.
-- **Without per-app cgroups** (non-systemd distros such as Artix, Void,
-  Gentoo with OpenRC, Alpine): group the user's processes by their
-  top-level ancestor in the session and match `/proc/<pid>/exe` to a
-  desktop file's `Exec`. Coarser, but the window still works. Apps started
-  from a terminal count under the terminal on every system.
+- **Without a systemd user cgroup** (including non-systemd distros such as
+  Artix, Void, Gentoo with OpenRC, or Alpine), group the user's processes by
+  their highest matched ancestor. Compare `/proc/<pid>/exe` with the desktop
+  entry's `Exec`, including binaries alongside a launcher script in a
+  private package directory. With a systemd user cgroup present, the app
+  inventory stays scoped to `app.slice` even when the slice is empty or absent.
 
 ## Implementation
 
 - C++ Qt 6 Widgets app, so it picks up the Platinum QStyle and KWin
-  decoration on its own. Dependencies stay within what the theme already
-  needs: Qt 6 (Widgets, DBus), KF6 CoreAddons, and CMake from #318.
+  decoration on its own. Build dependencies include Qt 6 Widgets, DBus
+  and Concurrent, KF6 Config, CoreAddons, IconThemes and WindowSystem,
+  and CMake.
 - Keep the data layer (os-release, meminfo, swaps, cgroup walking, PSS,
   desktop file lookup) in plain functions that take a root directory, so
   tests run on fixture trees.
 - One window per session: a second launch raises the existing window
-  (unique D-Bus name through Qt DBus).
+  (unique D-Bus name through Qt DBus, with an activation token supplied by
+  the launcher on Wayland).
 - Window title "About This Computer". Fixed width, resizable height for the
   list, as OS 9's window had a grow box.
 - Banner font: OS 9 used a condensed light serif that can't ship. Use the
@@ -124,8 +152,7 @@ breakdown in a tooltip. None: `Off`. (This machine has zram 62 GB plus a
   user-scope with the theme's other files and a `.desktop` entry in
   `~/.local/share/applications`; `uninstall.sh` removes both.
 - `--apply` adds it as the first entry in the Apple-menu stand-in (Kicker).
-  That edits `plasma/layout.js`, so it needs the `plasma` claim, currently
-  Codex's for the global menu.
+  That edits `plasma/layout.js` under the `plasma` claim.
 - The preflight and README follow from #318; nothing new beyond CMake.
 
 ## Names for the user to pick (AGENTS.md)

@@ -320,6 +320,7 @@ included.
   by vinceliuice (GPL 3.0), see [icons/README.md](icons/README.md)
 - Cursors: Apple Cursor v2.0.1 by ful1e5 (GPL 3.0), see
   [cursors/README.md](cursors/README.md)
+- Tux by Larry Ewing, created with The GIMP. [Artwork source and terms](apps/about-this-computer/tux/CREDITS.md)
 
 If you want to dig into how it's put together, [PLAN.md](PLAN.md) has the
 current state of each part and [AUDIT.md](AUDIT.md) has the open issues.
