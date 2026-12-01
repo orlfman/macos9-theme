@@ -2,6 +2,100 @@
 
 Newest first. Format and rules: AGENTS.md "CHANGELOG entries".
 
+## 2026-12-01, Antigravity (Gemini 4 Carbon) — fix Platinum Global Menu finding #430
+
+Fixed `#430` in `plasma/globalmenu/third_party/libdbusmenuqt/dbusmenuimporter.cpp` by restoring `d->refresh(id)` (`loading = nullptr`) in `processPendingLayoutUpdates()`, keeping lazy `"Loading…"` popups open across intermediate empty `LayoutUpdated` signals while `AboutToShow` is still pending and still clearing `"Loading…"` immediately once populated items arrive. Updated `plasma/globalmenu/tests/appmenumodeltest.cpp` to register `FakeMenuObject` on a dedicated `QDBusConnection::connectToBus` session connection (avoiding QtDBus's same-connection `localReply` shortcut that bypassed `setDelayedReply(true)`) and added regression coverage for both `#430` population paths.
+
+Checks: negative control failed as expected without the fix; patched `plasma/globalmenu` passed CTest **9/9** in Release (`-Werror` + extra warnings, 0 warnings), **40/40** across 20× repeat runs of `appmenumodel_test` and `appmenuapplet_test`, and **9/9** under ASan/UBSan (`detect_leaks=0`); `dev/check-plasma.sh` **19/19**. Uncommitted; waits on `./install.sh`, restarting `plasmashell`, and live desktop review.
+
+## 2026-12-01, Antigravity (Gemini 4 Neon) — audit Codex's global-menu fixes #426–#429 (#430)
+
+Audited Codex's uncommitted `#426`–`#429` fixes in `plasma/globalmenu/` (details in `AUDIT.md`). No production code changed. All four findings (`#426`–`#429`) are verified fixed, including nested KWin Wayland verification of Dolphin's open menu surviving a background window exit (`#426`) and right-edge lazy `"Loading…"` popup resizing on both primary and secondary Wayland outputs (`#428`). Opened one P3 regression:
+- **#430 (P3):** `DBusMenuImporter::processPendingLayoutUpdates()` (`dbusmenuimporter.cpp:326`) passes `d->m_loadingActions.value(id)` to `d->refresh()`, so an empty `LayoutUpdated` arriving while `AboutToShow` is still pending prematurely removes `"Loading…"` and hides the popup before `AboutToShow` populates the menu.
+
+Checks: `plasma/globalmenu` CTest **9/9** in Release (`-Werror` + extra warnings, 0 warnings), **9/9** under ASan/UBSan (`detect_leaks=0`), and **20/20** repeat runs each on `appmenumodel_test` and `appmenuapplet_test`; offscreen D-Bus/applet probe and single-/dual-output nested `kwin_wayland --virtual` checks. Next: fix `#430` (one-line restore of `d->refresh(id)` + regression test), then `./install.sh` and live desktop review.
+
+## 2026-12-01, Codex (GPT-6) — fix global-menu audit findings #426–#429
+
+Dolphin's popup stays open across background task changes. Root updates reuse existing action connections and prefetches. Lazy popups fit the screen after resizing and drop their loading row when commands arrive. Nested menu opens keep the selected heading. Release and sanitizer suites passed 9/9 each, with 40/40 focused repeat runs and a nested Plasma background-window check. Changes are uncommitted.
+
+## 2026-12-01, Antigravity (Gemini 4 Carbon) — audit Codex's global-menu fixes #420–#425 (#426–#429)
+
+Audited Codex's uncommitted `#420`–`#425` fixes in `plasma/globalmenu/` and [docs/GLOBAL-MENU-AUDIT.md](docs/GLOBAL-MENU-AUDIT.md) (details in `AUDIT.md`). No production code changed. All six original findings (`#420`–`#425`) are verified fixed, and Wayland `Search` keyboard input (`copy` filtering live Dolphin actions) passed in nested KWin. Opened four findings (`#426`–`#429`: 1 P2, 3 P3):
+- **#426 (P2):** Background window opens/exits or task-model updates call `onActiveWindowChanged()` → same-app `updateApplicationMenu()` → `AboutToShow(0)` → `menuUpdated(applicationMenu)` → `beginResetModel()`, slamming an open application menu shut mid-use (reproduced in nested KWin Wayland when a background window exited while Dolphin's `Edit` menu was open).
+- **#427 (P3):** `AppMenuModel::connectApplicationActions()` attaches duplicate `QAction::changed`/`destroyed` connections and re-prefetches all submenus on every root `menuUpdated` (`13` `dataChanged` emissions for 1 action edit after 10 refreshes).
+- **#428 (P3):** Lazy `"Loading…"` popups clamp screen-edge coordinates to `"Loading…"`'s narrow `120×25 px` geometry and do not re-clamp when wider items arrive (`214 px` right-edge overflow in offscreen probe; `LayoutUpdated` before slow `AboutToShow` also leaves `"Loading…"` until `AboutToShow` returns).
+- **#429 (P3):** Re-entrant `AppMenuApplet::trigger()` inside `aboutToShow()` triggers the outer call's `m_sourceMenu != actionMenu` `closeCurrentMenu()` branch, closing the inner call's newly opened popup.
+
+Checks: `plasma/globalmenu` CTest **9/9** in Release (`-Werror` + extra warnings, 0 warnings), **9/9** under ASan/UBSan (`detect_leaks=0`), and **20/20** repeat runs each on `appmenumodel_test` and `appmenuapplet_test`; offscreen D-Bus probe and nested `kwin_wayland --virtual` Dolphin/Search/background-window sessions. Next: fix `#426`–`#429`, then `./install.sh` and live desktop review.
+
+## 2026-11-30, Codex (GPT-6) — fix Platinum Global Menu #420–#425
+
+Fixed imported submenu ownership, stale search results, repeated callbacks, close notifications and first-click loading. Corrected the recording timeline. Release and sanitizer suites passed 9/9 each. Nested KWin verified the D-Bus popup interactions. Changes are uncommitted and live desktop review is pending.
+
+## 2026-11-30, Codex (GPT-6) — review Gemini Carbon's global-menu fixes
+
+Release and sanitizer CTest passed 9/9 each. Recorded open findings #420–#425 in AUDIT.md, including a popup ownership hazard, stale search results and repeated search callbacks. A 20-command menu reached its first paint in 1.29 ms median over 40 warm opens in nested KWin. The production changes remain uncommitted and live desktop review is pending.
+
+## 2026-11-30, Antigravity (Gemini 4 Carbon) — fix Platinum Global Menu findings #415–#419
+
+Fixed `#415`–`#418` and the `#419` `down` binding guard in `plasma/globalmenu/` (`src/appmenuapplet.{h,cpp}`, `src/appmenumodel.{h,cpp}`, `src/qml/main.qml`, `third_party/libdbusmenuqt/dbusmenuimporter.cpp`), updated [docs/GLOBAL-MENU-AUDIT.md](docs/GLOBAL-MENU-AUDIT.md), and added regression tests in `tests/appmenuapplettest.cpp` and `tests/appmenumodeltest.cpp`:
+- Restored external D-Bus `QAction::menu()` bindings via `m_sourceAction` in `AppMenuApplet::restoreSourceMenu()` so menus reopen reliably after closing (`#415`).
+- Guarded empty/unmapped popups in `FullView` and `CompactView`, tied `m_currentIndex` strictly to `m_currentMenu->isVisible()`, and cleaned up on `QEvent::Hide` so the menu bar cannot enter phantom-open hover/dead-click lockup (`#416`).
+- Connected `modelAboutToBeReset`, `rowsAboutToBeRemoved` and `destroyed` in `AppMenuApplet::setModel()` to close and reset popup state across `DesktopFallback` and Kicker transitions (`#417`).
+- Stopped submenu `menuUpdated` and destroyed search-result actions from resetting the top-level menu bar (`beginResetModel()`), restored `QEvent::Show` search-bar focus, forwarded `aboutToShow`/`aboutToHide` to `m_sourceMenu`, and inserted replacement D-Bus actions before removing stale ones (`#418`).
+- Kept the passive `#333399` hover highlight per user decision and guarded `down: index >= 0 && Plasmoid.currentIndex === index` in `main.qml` (`#419`).
+
+Checks: `plasma/globalmenu` CTest **9/9** in Release (`-Werror` with extra warnings, 0 warnings) and **9/9** under ASan/UBSan; nested Wayland 10-stage Dolphin + fallback + Kicker interaction suite passed; `dev/check-plasma.sh` **19/19**; `dev/check-style.sh` **136/136** + **22/22**; `dev/check-quick.sh` **44/44**; `dev/test-install-live.sh` **89 passed, 1 failed** (existing `#333`). Uncommitted; waits on `./install.sh`, `plasmashell` restart, and live desktop review.
+
+## 2026-11-30, Codex (GPT-6) — fix About This Computer findings #413–#414
+
+Fixed per-process End Task eligibility and cleanup after a partial PNG write. Added regression checks for executable replacement, launcher children and file-size limits. Release and sanitizer suites passed 2/2 each, and Claude's nested KWin reproduction passed. The fixes are uncommitted.
+
+## 2026-11-30, Antigravity (Gemini 4 Carbon) — audit Platinum Global Menu live unresponsiveness (#415–#419)
+
+Audited `plasma/globalmenu/` and `plasma/make-plasma.py` against the user's live screencast (`/home/pieman/Videos/Screencasts/Screencast_20261130_221930.webm`) and KDE `plasma-workspace` `v6.8.3`; wrote the standalone report [docs/GLOBAL-MENU-AUDIT.md](docs/GLOBAL-MENU-AUDIT.md) and recorded **#415–#419** (2 P1, 2 P2, 1 P3) in `AUDIT.md`. No source code changed:
+- **#415 (P1):** `AppMenuApplet::restoreSourceMenu()` calls `m_sourceMenu->menuAction()->setMenu(m_sourceMenu)` instead of restoring `m_popupMenu->menuAction()` (`topAct`), permanently detaching every D-Bus menu's `QAction::menu()` onto the empty `m_popupMenu` (`0` actions) after its first open and close.
+- **#416 (P1):** `AppMenuApplet::trigger()` skips `isEmpty()`/`isVisible()` checks in `FullView` and still sets `m_currentIndex`, trapping the bar in a phantom-open state (stuck `#333399` highlight, dead re-clicks on that title, and unintended hover-open + click-dismiss on neighbor titles).
+- **#417 (P2):** `AppMenuApplet` does not reset `m_currentIndex` or close `m_currentMenu` on `AppMenuModel` resets (`DesktopFallback` switches) or external panel popups (Kicker).
+- **#418 (P2):** Submenu `menuUpdated` signals trigger full-bar `beginResetModel()`/`endResetModel()` resets (`appmenumodel.cpp:425–428`), `dbusmenuimporter.cpp` dropped `m_idsRefreshedByAboutToShow` and calls `menu->removeAction()` immediately on live menus, and `m_popupMenu` bypasses `DBusMenuImporter::slotMenuAboutToShow`.
+- **#419 (P3):** Passive hover on closed titles paints the `#333399` open highlight (`MenuDelegate.qml` / `menubaritem.svg`), and `main.qml:123` lacks an `index >= 0` guard during delegate creation.
+
+Checks: unmodified `plasma/globalmenu` CTest 9/9 in an isolated build; nested `kwin_wayland --virtual` + `plasmashell` + `dolphin` + `fakeinput` reproduced `#415`/`#416` (`19` actions → `0` actions on second click) and verified the `menuAction()` restoration fix in a scratch build. Next: claim `plasma`, fix `#415`–`#419` with regression tests, and review on the live desktop.
+
+## 2026-11-30, Claude Code (Claude Opus 5.5) — verify menu fixes #406–#412, findings #413–#414
+
+Audited Codex's #406–#412 fixes (details in `AUDIT.md`). No code changed. All seven original problems are fixed; #409 was checked only by reading the code. Two new P3 findings: End Task can still be enabled when it can't work, for example after a running app's file is replaced (#413), and a screenshot that fails partway leaves a broken PNG behind (#414). Release and ASan/UBSan (leak checking off): 0 warnings, CTest 2/2 each. The formerly flaky test failed 0 of 40 runs. `dev/test-install.sh` was stopped at a 570 s limit with 327 passed and 0 failed, including the plugin install and uninstall checks. Not run: the rest of that suite, `dev/test-install-live.sh`, ending a real app, X11, 2x scaling, live desktop review. All changes are uncommitted. Next: fix #413 and #414, run both full installer suites, then the user's live review.
+
+## 2026-11-30, Codex (GPT-6) — fix menu findings #406–#412
+
+Fixed Electron process verification, exit reporting, the process regression test, dialog text, hidden-window overhead, relaunch latency and screenshot permissions. The installer and uninstaller manage the new on-demand window task plugin. Release, sanitizer, nested Plasma and focused installer checks passed. The changes are uncommitted and live desktop review is pending.
+
+## 2026-11-30, Claude Code (Claude Opus 5.5) — audit About This Computer menus (#406–#412)
+
+Audited Codex's uncommitted menu work and recorded 1 P2 and 6 P3 findings in `AUDIT.md`. No app code changed. #406 (P2): End Task can't verify Electron/Chromium apps such as Claude and ChatGPT. P3: false warnings about exiting processes (#407), a flaky new test (#408), `&amp;` in a dialog (#409), window updates waking the hidden app (#410), about 10 ms slower relaunch (#411) and 0600 screenshots (#412). Release build: 0 warnings. CTest: 2/2 under ASan/UBSan (leak checking off), 1/2 in Release because of #408 (3 of 9 runs failed). Collector speed is effectively unchanged. Not done: rerunning Codex's nested close, End Task and global menu test, ending a real app, X11, 2x scaling, live desktop review. All changes are uncommitted. Next: fix #406–#412 (#411 can be accepted instead), then the user's live review.
+
+## 2026-11-30, Codex (GPT-6) — implement About This Computer menus
+
+Added File, Edit, View and Help to the Qt Widgets app. Ctrl+M toggles the local
+or exported menu bar. Edit can request a graceful window close or confirm
+termination of verified application processes. View saves PNGs in the XDG
+Pictures directory. Help opens the public repository. Preferences is reserved
+and disabled.
+
+The two app suites passed normally and under ASan/UBSan. The screenshot checks
+passed at 1× and 2×. Nested Plasma verified exported menu restoration and
+application controls with disposable processes. Release build succeeded.
+Changes are uncommitted. Live desktop review is pending.
+
+## 2026-11-30, Codex (GPT-6) — plan menu bar visibility shortcut
+
+Added View → Hide Menu Bar and Ctrl+M to the About This Computer menu plan, with checks for restoring local and exported menus. Implementation is pending.
+
+## 2026-11-30, Codex (GPT-6) — draft About This Computer menu plan
+
+Added [the menu plan](docs/ABOUT-THIS-COMPUTER-MENU-PLAN.md) and linked it from the project status. The draft covers the four menus, application selection, close and force-quit behavior, PNG output and sandbox acceptance checks. No executable changes or runtime tests.
+
 ## 2026-11-30, Claude Code (Claude Opus 5.5) — full installer suites, fix test finding #405
 
 Ran both full suites after #404. `dev/test-install.sh`: 1091 passed, 2 failed, including 93/93 in the Favorites block. Both failures came from the corrupt-cursor test's partial project copy, which had no `apps/` (#405, test only). Added it in `dev/test-install.sh`, and that scenario now passes 6/6. The full headless suite wasn't rerun after this one-word test change. `dev/test-install-live.sh`: 89 passed, 1 failed (#333, only read-only systemctl calls logged). All changes are uncommitted. Next: the user's live desktop review, then committing when the user asks.
