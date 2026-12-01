@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 ChathurangaBW
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Modified by the Platinum theme on 2026-11-26.
+// Modified by the Platinum theme on 2026-11-26 and 2026-12-01.
 
 #include "desktopfallback.h"
 
@@ -77,12 +77,41 @@ QString defaultFileManager()
         return {};
     }
     QProcess query;
+    query.setStandardInputFile(QProcess::nullDevice());
+    query.setStandardErrorFile(QProcess::nullDevice());
     query.start(xdgMime, {QStringLiteral("query"), QStringLiteral("default"), QStringLiteral("inode/directory")});
     if (!query.waitForFinished(1000) || query.exitStatus() != QProcess::NormalExit || query.exitCode() != 0) {
         query.kill();
+        query.waitForFinished(100);
         return {};
     }
     return QString::fromUtf8(query.readAllStandardOutput()).trimmed();
+}
+
+enum class UserSystemdUnitStatus {
+    Unavailable,
+    Found,
+    TimedOut,
+};
+
+UserSystemdUnitStatus userSystemdUnitStatus(const QString &systemctl, const QString &unit)
+{
+    if (systemctl.isEmpty()) {
+        return UserSystemdUnitStatus::Unavailable;
+    }
+    QProcess query;
+    query.setStandardInputFile(QProcess::nullDevice());
+    query.setStandardOutputFile(QProcess::nullDevice());
+    query.setStandardErrorFile(QProcess::nullDevice());
+    query.start(systemctl, {QStringLiteral("--user"), QStringLiteral("cat"), unit});
+    if (!query.waitForFinished(500)) {
+        const bool timedOut = query.error() == QProcess::Timedout;
+        query.kill();
+        query.waitForFinished(100);
+        return timedOut ? UserSystemdUnitStatus::TimedOut : UserSystemdUnitStatus::Unavailable;
+    }
+    return query.exitStatus() == QProcess::NormalExit && query.exitCode() == 0
+        ? UserSystemdUnitStatus::Found : UserSystemdUnitStatus::Unavailable;
 }
 
 class DefaultDesktopFallbackActionRunner final : public DesktopFallbackActionRunner
@@ -119,23 +148,26 @@ public:
 
     bool restartShellAvailable() const override
     {
-        const QString systemctl = QStandardPaths::findExecutable(QStringLiteral("systemctl"));
-        if (!systemctl.isEmpty() && QProcess::execute(systemctl, {QStringLiteral("--user"), QStringLiteral("cat"), QStringLiteral("plasma-plasmashell.service")}) == 0) {
+        if (programAvailable(QStringLiteral("plasmashell"))) {
             return true;
         }
-        return programAvailable(QStringLiteral("plasmashell"));
+        const QString systemctl = QStandardPaths::findExecutable(QStringLiteral("systemctl"));
+        return userSystemdUnitStatus(systemctl, QStringLiteral("plasma-plasmashell.service")) == UserSystemdUnitStatus::Found;
     }
 
     void restartShell() override
     {
         const QString systemctl = QStandardPaths::findExecutable(QStringLiteral("systemctl"));
-        if (!systemctl.isEmpty() && QProcess::execute(systemctl, {QStringLiteral("--user"), QStringLiteral("cat"), QStringLiteral("plasma-plasmashell.service")}) == 0) {
-            QProcess::startDetached(systemctl, {QStringLiteral("--user"), QStringLiteral("restart"), QStringLiteral("plasma-plasmashell.service")});
-            return;
-        }
-        const QString plasmashell = QStandardPaths::findExecutable(QStringLiteral("plasmashell"));
-        if (!plasmashell.isEmpty()) {
-            QProcess::startDetached(plasmashell, {QStringLiteral("--replace")});
+        const QString unit = QStringLiteral("plasma-plasmashell.service");
+        switch (userSystemdUnitStatus(systemctl, unit)) {
+        case UserSystemdUnitStatus::Found:
+            QProcess::startDetached(systemctl, {QStringLiteral("--user"), QStringLiteral("restart"), unit});
+            break;
+        case UserSystemdUnitStatus::TimedOut:
+            break;
+        case UserSystemdUnitStatus::Unavailable:
+            startProgram(QStringLiteral("plasmashell"), {QStringLiteral("--replace")});
+            break;
         }
     }
 

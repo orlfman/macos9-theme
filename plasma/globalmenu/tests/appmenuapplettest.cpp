@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Modified by the Platinum theme on 2026-11-30.
+// Modified by the Platinum theme on 2026-11-30 and 2026-12-01.
 #include "appmenuapplet.h"
 #include "appmenumodel.h"
 
@@ -298,6 +298,67 @@ private Q_SLOTS:
         QCOMPARE(applet.currentIndex(), -1);
         QCOMPARE(fileAction->menu(), fileMenu);
         QCOMPARE(fileMenu->actions(), QList<QAction *>({open}));
+    }
+
+    void batchedHeadingSwitchesResizeBothWays()
+    {
+        MenuModel model;
+        auto *longMenu = model.root.addMenu(QStringLiteral("Long"));
+        for (int i = 0; i < 30; ++i) {
+            longMenu->addAction(QStringLiteral("Extended command label %1").arg(i))->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+A")));
+        }
+        auto *shortMenu = model.root.addMenu(QStringLiteral("Short"));
+        QAction *shortAction = shortMenu->addAction(QStringLiteral("Go"));
+
+        TestApplet applet;
+        applet.setModel(&model);
+        QQuickWindow window;
+        QQuickItem context(window.contentItem());
+        context.setSize(QSizeF(80, 20));
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        applet.trigger(&context, 0);
+        auto *popup = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        QVERIFY(popup && popup->isVisible());
+        QCOMPARE(popup->actions().size(), 30);
+        const QSize longSize = popup->size();
+
+        int resizeEvents = 0;
+        struct ResizeCounter final : QObject {
+            int *count = nullptr;
+            bool eventFilter(QObject *, QEvent *event) override
+            {
+                if (event->type() == QEvent::Resize) {
+                    ++(*count);
+                }
+                return false;
+            }
+        } counter;
+        counter.count = &resizeEvents;
+        popup->installEventFilter(&counter);
+
+        // Switching from 30 items down to 1 item must shrink in a single resize (#435).
+        applet.navigate(&context, 1);
+        QCOMPARE(applet.currentIndex(), 1);
+        QVERIFY(popup->isVisible());
+        QCOMPARE(popup->actions(), QList<QAction *>({shortAction}));
+        QVERIFY(popup->height() < longSize.height());
+        QVERIFY(popup->width() < longSize.width());
+        QCOMPARE(resizeEvents, 1);
+
+        // Switching back to 30 items must grow back to the full size in a single resize (#435).
+        resizeEvents = 0;
+        applet.navigate(&context, 0);
+        QCOMPARE(applet.currentIndex(), 0);
+        QVERIFY(popup->isVisible());
+        QCOMPARE(popup->actions().size(), 30);
+        QCOMPARE(popup->size(), longSize);
+        QCOMPARE(resizeEvents, 1);
+
+        popup->removeEventFilter(&counter);
+        popup->hide();
+        QCOMPARE(applet.currentIndex(), -1);
     }
 };
 QTEST_MAIN(AppMenuAppletTest)

@@ -1,16 +1,22 @@
 // SPDX-FileCopyrightText: 2026 ChathurangaBW
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Modified by the Platinum theme on 2026-11-26.
+// Modified by the Platinum theme on 2026-11-26 and 2026-12-01.
 
 #include "desktopfallback.h"
 
 #include <QAction>
+#include <QAbstractButton>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QMenu>
+#include <QMessageBox>
+#include <QScopeGuard>
 #include <QSet>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QtTest>
+#include <unistd.h>
 
 namespace
 {
@@ -145,6 +151,9 @@ private Q_SLOTS:
     void validatesDesktopItemNames();
     void recognisesFileManagerLocations();
     void createsEmptyDesktopItemsSafely();
+    void defaultRunnerBoundsAndSilencesSystemctl();
+    void defaultRunnerRestartsShell_data();
+    void defaultRunnerRestartsShell();
 };
 
 void DesktopFallbackTest::menuContractMatchesIssue14()
@@ -418,6 +427,137 @@ void DesktopFallbackTest::createsEmptyDesktopItemsSafely()
     QVERIFY(!error.isEmpty());
     QVERIFY(!createEmptyDesktopItem(desktop, QStringLiteral("../escape"), false, &error));
     QVERIFY(!QFileInfo::exists(temporaryDirectory.filePath(QStringLiteral("escape"))));
+}
+
+void DesktopFallbackTest::defaultRunnerBoundsAndSilencesSystemctl()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString binDir = tempDir.filePath(QStringLiteral("bin"));
+    QVERIFY(QDir().mkpath(binDir));
+
+    const QByteArray oldPath = qgetenv("PATH");
+    const auto restorePath = qScopeGuard([&oldPath] {
+        qputenv("PATH", oldPath);
+    });
+
+    const QString systemctlPath = binDir + QStringLiteral("/systemctl");
+    auto writeScript = [&](const QByteArray &script) {
+        QFile file(systemctlPath);
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QVERIFY(file.write(script) == script.size());
+        QVERIFY(file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+    };
+
+    // Noisy unit output must be discarded rather than forwarded to stdout/stderr (#437).
+    writeScript("#!/bin/sh\necho 'UNIT_STDOUT_LEAK'\necho 'UNIT_STDERR_LEAK' >&2\nexit 0\n");
+    qputenv("PATH", binDir.toUtf8());
+
+    int pipeFd[2] = {-1, -1};
+    QVERIFY(::pipe(pipeFd) == 0);
+    const int savedStdout = ::dup(STDOUT_FILENO);
+    const int savedStderr = ::dup(STDERR_FILENO);
+    QVERIFY(savedStdout >= 0 && savedStderr >= 0);
+    ::dup2(pipeFd[1], STDOUT_FILENO);
+    ::dup2(pipeFd[1], STDERR_FILENO);
+    ::close(pipeFd[1]);
+
+    {
+        DesktopFallback fallback(nullptr, tempDir.filePath(QStringLiteral("Desktop")));
+        QAction *restart = findAction(fallback.menu(), QStringLiteral("Restart Plasma Shell…"));
+        QVERIFY(restart);
+        QVERIFY(restart->isEnabled());
+    }
+
+    fflush(stdout);
+    fflush(stderr);
+    ::dup2(savedStdout, STDOUT_FILENO);
+    ::dup2(savedStderr, STDERR_FILENO);
+    ::close(savedStdout);
+    ::close(savedStderr);
+
+    char buffer[256];
+    const ssize_t n = ::read(pipeFd[0], buffer, sizeof(buffer));
+    ::close(pipeFd[0]);
+    const QByteArray captured = n > 0 ? QByteArray(buffer, n) : QByteArray();
+    QVERIFY2(!captured.contains("UNIT_STDOUT_LEAK") && !captured.contains("UNIT_STDERR_LEAK"), captured.constData());
+
+    // A stalled systemctl must time out quickly rather than blocking indefinitely (#437).
+    writeScript("#!/bin/sh\nexec /bin/sleep 10\n");
+    QElapsedTimer timer;
+    timer.start();
+    DesktopFallback stalledFallback(nullptr, tempDir.filePath(QStringLiteral("Desktop")));
+    QVERIFY(timer.elapsed() < 2500);
+    QAction *restart = findAction(stalledFallback.menu(), QStringLiteral("Restart Plasma Shell…"));
+    QVERIFY(restart);
+    QVERIFY(!restart->isEnabled());
+}
+
+void DesktopFallbackTest::defaultRunnerRestartsShell_data()
+{
+    QTest::addColumn<QByteArray>("queryCommand");
+    QTest::addColumn<QByteArray>("systemctlCalls");
+    QTest::addColumn<QByteArray>("plasmashellCalls");
+
+    const QByteArray queryCall = "--user cat plasma-plasmashell.service\n";
+    QTest::newRow("timeout") << QByteArray("exec /bin/sleep 10") << queryCall << QByteArray();
+    QTest::newRow("missing-unit") << QByteArray("exit 1") << queryCall << QByteArray("--replace\n");
+    QTest::newRow("unit-found") << QByteArray("exit 0")
+        << (queryCall + "--user restart plasma-plasmashell.service\n") << QByteArray();
+}
+
+void DesktopFallbackTest::defaultRunnerRestartsShell()
+{
+    QFETCH(QByteArray, queryCommand);
+    QFETCH(QByteArray, systemctlCalls);
+    QFETCH(QByteArray, plasmashellCalls);
+
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString systemctl = directory.filePath(QStringLiteral("systemctl"));
+    const QString plasmashell = directory.filePath(QStringLiteral("plasmashell"));
+    const auto writeProgram = [](const QString &path, const QByteArray &script) {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly) && file.write(script) == script.size()
+            && file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    };
+    const QByteArray logArguments = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.log\"\n";
+    QVERIFY(writeProgram(systemctl, logArguments + "if [ \"$2\" = cat ]; then\n    " + queryCommand + "\nfi\n"));
+    QVERIFY(writeProgram(plasmashell, logArguments));
+
+    const QByteArray oldPath = qgetenv("PATH");
+    const auto restorePath = qScopeGuard([&] { qputenv("PATH", oldPath); });
+    QVERIFY(qputenv("PATH", directory.path().toUtf8()));
+
+    const auto readCalls = [](const QString &program) {
+        QFile log(program + QStringLiteral(".log"));
+        return log.open(QIODevice::ReadOnly) ? log.readAll() : QByteArray();
+    };
+    DesktopFallback fallback(nullptr, directory.filePath(QStringLiteral("Desktop")));
+    QAction *restart = findAction(fallback.menu(), QStringLiteral("Restart Plasma Shell…"));
+    QVERIFY(restart);
+    QVERIFY(restart->isEnabled());
+    QVERIFY(readCalls(systemctl).isEmpty());
+    bool confirmed = false;
+    QTimer::singleShot(0, fallback.menu(), [&] {
+        auto *dialog = fallback.menu()->findChild<QMessageBox *>();
+        if (dialog) {
+            confirmed = true;
+            dialog->button(QMessageBox::Yes)->click();
+        }
+    });
+    restart->trigger();
+    QVERIFY(confirmed);
+
+    QTRY_COMPARE(readCalls(systemctl), systemctlCalls);
+    if (plasmashellCalls.isEmpty()) {
+        // A detached fallback could write its log after restartShell() returns.
+        QTest::qWait(250);
+        QVERIFY2(readCalls(plasmashell).isEmpty(), "Unexpected plasmashell --replace");
+        QCOMPARE(readCalls(systemctl), systemctlCalls);
+    } else {
+        QTRY_COMPARE(readCalls(plasmashell), plasmashellCalls);
+    }
 }
 
 QTEST_MAIN(DesktopFallbackTest)

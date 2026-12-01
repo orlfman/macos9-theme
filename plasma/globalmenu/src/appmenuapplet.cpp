@@ -4,10 +4,11 @@
     SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
-// Modified by the Platinum theme on 2026-11-30.
+// Modified by the Platinum theme on 2026-11-30 and 2026-12-01.
 
 #include "appmenuapplet.h"
 #include "appmenumodel.h"
+#include "batchmenu.h"
 
 #include <QAction>
 #include <QDBusConnection>
@@ -17,6 +18,7 @@
 #include <QMouseEvent>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QScopeGuard>
 #include <QScreen>
 #include <QTimer>
 #include <algorithm>
@@ -191,12 +193,20 @@ void AppMenuApplet::restoreSourceMenu()
         return;
     }
 
+    auto *batchPopup = static_cast<BatchMenu *>(m_popupMenu.get());
+    const bool alreadyBatching = batchPopup->isBatching();
+    if (!alreadyBatching) {
+        batchPopup->setBatching(true);
+    }
     const auto actions = m_popupMenu->actions();
     for (QAction *action : actions) {
         m_popupMenu->removeAction(action);
         if (source) {
             source->addAction(action);
         }
+    }
+    if (!alreadyBatching) {
+        batchPopup->setBatching(false);
     }
     if (heading && source) {
         heading->setMenu(source);
@@ -273,17 +283,25 @@ void AppMenuApplet::trigger(QQuickItem *ctx, int idx)
                 return; // This heading is already handling aboutToShow.
             }
             if (!m_popupMenu) {
-                m_popupMenu = std::make_unique<QMenu>();
+                m_popupMenu = std::make_unique<BatchMenu>();
                 connect(m_popupMenu.get(), &QMenu::aboutToHide, this, &AppMenuApplet::onMenuAboutToHide, Qt::UniqueConnection);
             }
+            auto *batchPopup = static_cast<BatchMenu *>(m_popupMenu.get());
+            batchPopup->setBatching(true);
+            const auto finishPopupBatch = qScopeGuard([guardedPopup = QPointer<BatchMenu>(batchPopup)] {
+                if (guardedPopup) {
+                    guardedPopup->finishBatch();
+                }
+            });
             m_currentMenu = m_popupMenu.get();
             restoreSourceMenu();
 
             m_sourceMenu = actionMenu;
             m_sourceAction = topAction;
+            QPointer<AppMenuApplet> self(this);
             Q_EMIT actionMenu->aboutToShow();
-            if (m_sourceMenu != actionMenu) {
-                return; // Another trigger took over during aboutToShow.
+            if (!self || m_sourceMenu != actionMenu) {
+                return; // Deleted or another trigger took over during aboutToShow.
             }
             if (!topAction || !actionMenu || !topAction->isEnabled() || !topAction->isVisible()) {
                 closeCurrentMenu();
@@ -300,6 +318,7 @@ void AppMenuApplet::trigger(QQuickItem *ctx, int idx)
                 m_currentMenu->addAction(action);
             }
             topAction->setMenu(m_currentMenu);
+            batchPopup->setBatching(false);
         } else {
             if (actionMenu->isEmpty()) {
                 closeCurrentMenu();
@@ -325,12 +344,13 @@ void AppMenuApplet::trigger(QQuickItem *ctx, int idx)
             pos.setY(pos.y() + ctx->height());
         }
 
-        m_currentMenu->adjustSize();
+        m_currentMenu->resize(m_currentMenu->sizeHint());
         pos = boundedMenuPosition(pos, m_currentMenu->size(), geo);
 
         if (view() == FullView) {
             if (m_currentMenu->isVisible()) {
                 m_currentMenu->move(pos);
+                m_currentMenu->update();
             } else {
                 m_currentMenu->installEventFilter(this);
                 m_currentMenu->winId();

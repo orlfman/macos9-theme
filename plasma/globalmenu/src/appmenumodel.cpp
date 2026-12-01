@@ -6,9 +6,10 @@
     SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
-// Modified by the Platinum theme on 2026-11-30.
+// Modified by the Platinum theme on 2026-11-30 and 2026-12-01.
 
 #include "appmenumodel.h"
+#include "batchmenu.h"
 #include "desktopfallback.h"
 
 #include <QDBusConnection>
@@ -27,6 +28,32 @@
 
 #include <abstracttasksmodel.h>
 #include <dbusmenuimporter.h>
+
+namespace
+{
+constexpr int kMaxSearchResults = 50;
+
+QString stripMnemonics(const QString &text)
+{
+    if (!text.contains(QLatin1Char('&'))) {
+        return text;
+    }
+
+    QString plain;
+    plain.reserve(text.size());
+    for (qsizetype i = 0; i < text.size(); ++i) {
+        if (text.at(i) == QLatin1Char('&')) {
+            if (i + 1 < text.size() && text.at(i + 1) == QLatin1Char('&')) {
+                plain.append(QLatin1Char('&'));
+                ++i;
+            }
+        } else {
+            plain.append(text.at(i));
+        }
+    }
+    return plain;
+}
+}
 
 class KDBusMenuImporter : public DBusMenuImporter
 {
@@ -103,7 +130,7 @@ void AppMenuModel::initializeSearch()
         m_searchAction->setText(i18n("Search"));
         m_searchAction->setObjectName(QStringLiteral("appmenu"));
 
-        m_searchMenu.reset(new QMenu);
+        m_searchMenu = std::make_unique<BatchMenu>();
         auto *searchAction = new QWidgetAction(this);
         auto *searchBar = new QLineEdit;
         m_searchBar = searchBar;
@@ -213,29 +240,68 @@ void AppMenuModel::removeSearchActionsFromMenu()
         m_currentSearchActions.clear();
         return;
     }
+    if (m_currentSearchActions.isEmpty()) {
+        return;
+    }
 
-    for (auto action : std::as_const(m_currentSearchActions)) {
+    QMenu *menu = m_searchAction->menu();
+    auto *batchMenu = dynamic_cast<BatchMenu *>(menu);
+    if (batchMenu) {
+        batchMenu->setBatching(true);
+    }
+    for (const auto &action : std::as_const(m_currentSearchActions)) {
         if (action) {
-            m_searchAction->menu()->removeAction(action);
+            menu->removeAction(action);
         }
     }
     m_currentSearchActions.clear();
+    if (batchMenu) {
+        batchMenu->finishBatch();
+    }
 }
 
 void AppMenuModel::insertSearchActionsIntoMenu(const QString &filter)
 {
-    removeSearchActionsFromMenu();
     if (!m_searchAction || !m_searchAction->menu() || filter.isEmpty() || usingDesktopFallback()) {
+        removeSearchActionsFromMenu();
         return;
     }
 
+    QList<QAction *> matches;
+    matches.reserve(kMaxSearchResults);
     const auto actions = flatActionList();
-    for (const auto &action : actions) {
+    for (QAction *action : actions) {
         if (action->isEnabled() && action->isVisible() && !action->isSeparator()
-            && action->text().contains(filter, Qt::CaseInsensitive)) {
-            m_searchAction->menu()->addAction(action);
-            m_currentSearchActions << action;
+            && stripMnemonics(action->text()).contains(filter, Qt::CaseInsensitive)) {
+            matches.append(action);
+            if (matches.size() >= kMaxSearchResults) {
+                break;
+            }
         }
+    }
+
+    if (std::ranges::equal(matches, m_currentSearchActions, {}, {}, &QPointer<QAction>::data)) {
+        return;
+    }
+
+    QMenu *menu = m_searchAction->menu();
+    auto *batchMenu = dynamic_cast<BatchMenu *>(menu);
+    if (batchMenu) {
+        batchMenu->setBatching(true);
+    }
+    for (const auto &action : std::as_const(m_currentSearchActions)) {
+        if (action) {
+            menu->removeAction(action);
+        }
+    }
+    m_currentSearchActions.clear();
+    m_currentSearchActions.reserve(matches.size());
+    for (QAction *action : std::as_const(matches)) {
+        menu->addAction(action);
+        m_currentSearchActions.append(action);
+    }
+    if (batchMenu) {
+        batchMenu->finishBatch();
     }
 }
 

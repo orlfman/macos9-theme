@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 ChathurangaBW
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Modified by the Platinum theme on 2026-11-30.
+// Modified by the Platinum theme on 2026-11-30 and 2026-12-01.
 
 #include "appmenumodel.h"
 #include "appmenuapplet.h"
@@ -9,20 +9,30 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QScreen>
+#include "dbusmenushortcut_p.h"
 #include "dbusmenutypes_p.h"
 
 #include <QAction>
+#include <QActionGroup>
+#include <QBuffer>
 #include <QDBusConnection>
+#include <QDBusMetaType>
 #include <QDBusMessage>
 #include <QDBusVirtualObject>
 #include <QEvent>
+#include <QIcon>
 #include <QMenu>
 #include <QLineEdit>
 #include <QScopeGuard>
 #include <QSignalSpy>
+#include <QStandardPaths>
 #include <QTest>
 #include <QTimer>
+#include <QToolButton>
 #include <QVariant>
+#include <QWidgetAction>
+
+#include "dbusmenuimporter.h"
 
 namespace
 {
@@ -106,7 +116,9 @@ public:
                     if (includeFile) {
                         root.children.append(item(1, QStringLiteral("_File"), true));
                     }
-                    root.children.append(item(2, aboutLabel));
+                    auto about = item(2, aboutLabel);
+                    about.properties.insert(aboutProperties);
+                    root.children.append(about);
                 }
             } else if (parentId == 1 && includeOpen) {
                 if (replaceSubmenuItems) {
@@ -163,6 +175,7 @@ public:
     }
 
     QString aboutLabel = QStringLiteral("_About");
+    QVariantMap aboutProperties;
     bool holdFileAboutToShow = false;
     bool aboutToShowNeedUpdate = false;
     QDBusMessage heldReply;
@@ -186,6 +199,10 @@ class AppMenuModelTest final : public QObject
 
 private Q_SLOTS:
     void fallbackApplicationFallback();
+    void reusedItemIdResetsAndRecreatesAction();
+    void iconSourceRemoval_data();
+    void iconSourceRemoval();
+    void searchStripsMnemonicsAndKeepsLiteralAmpersands();
     void destroyedSearchAction();
 };
 
@@ -546,6 +563,404 @@ void AppMenuModelTest::fallbackApplicationFallback()
     model.updateApplicationMenu(QString(), QString());
     QTRY_VERIFY_WITH_TIMEOUT(model.usingDesktopFallback(), 5000);
     QTRY_COMPARE_WITH_TIMEOUT(model.rowCount(), 7, 5000);
+}
+
+void AppMenuModelTest::reusedItemIdResetsAndRecreatesAction()
+{
+    DBusMenuTypes_register();
+    qDBusRegisterMetaType<DBusMenuShortcut>();
+
+    struct DynamicMenuExporter final : public QDBusVirtualObject {
+        QMap<int, QList<DBusMenuLayoutItem>> layouts;
+        quint32 revision = 1u;
+
+        QString introspect(const QString &) const override
+        {
+            return {};
+        }
+
+        bool handleMessage(const QDBusMessage &message, const QDBusConnection &connection) override
+        {
+            if (message.interface() != QLatin1String(menuInterface)) {
+                return false;
+            }
+            if (message.member() == QLatin1String("GetLayout")) {
+                const int parentId = message.arguments().at(0).toInt();
+                DBusMenuLayoutItem root;
+                root.id = parentId;
+                root.children = layouts.value(parentId);
+                connection.send(message.createReply({QVariant::fromValue(revision), QVariant::fromValue(root)}));
+                return true;
+            }
+            if (message.member() == QLatin1String("AboutToShow")) {
+                connection.send(message.createReply(QVariant(false)));
+                return true;
+            }
+            if (message.member() == QLatin1String("Event")) {
+                connection.send(message.createReply());
+                return true;
+            }
+            return false;
+        }
+    };
+
+    const auto makeItem = [](int id, const QVariantMap &props) {
+        DBusMenuLayoutItem result;
+        result.id = id;
+        result.properties = props;
+        return result;
+    };
+    const auto makeShortcut = [](const QStringList &keys) {
+        DBusMenuShortcut shortcut;
+        shortcut << keys;
+        return QVariant::fromValue(shortcut);
+    };
+
+    const QString exporterConnectionName = QStringLiteral("ReuseMenuExporter");
+    const auto disconnectExporter = qScopeGuard([&] {
+        QDBusConnection::disconnectFromBus(exporterConnectionName);
+    });
+    QDBusConnection connection = QDBusConnection::connectToBus(QDBusConnection::SessionBus, exporterConnectionName);
+    QVERIFY(connection.isConnected());
+
+    DynamicMenuExporter exporter;
+    exporter.layouts[0] = {
+        makeItem(1, {{QStringLiteral("label"), QStringLiteral("_File")}, {QStringLiteral("children-display"), QStringLiteral("submenu")}}),
+    };
+    exporter.layouts[1] = {
+        makeItem(10,
+                 {{QStringLiteral("label"), QStringLiteral("Cu_t")},
+                  {QStringLiteral("enabled"), false},
+                  {QStringLiteral("visible"), false},
+                  {QStringLiteral("shortcut"), makeShortcut({QStringLiteral("Control"), QStringLiteral("S")})},
+                  {QStringLiteral("icon-name"), QStringLiteral("edit-cut")}}),
+        makeItem(11,
+                 {{QStringLiteral("label"), QStringLiteral("Wrap")},
+                  {QStringLiteral("toggle-type"), QStringLiteral("checkmark")},
+                  {QStringLiteral("toggle-state"), 1}}),
+        makeItem(12, {{QStringLiteral("label"), QStringLiteral("Plain")}}),
+        makeItem(13, {{QStringLiteral("type"), QStringLiteral("separator")}}),
+        makeItem(14, {{QStringLiteral("label"), QStringLiteral("P_aste")}}),
+    };
+
+    QVERIFY(connection.registerVirtualObject(QString::fromLatin1(menuPath), &exporter, QDBusConnection::SingleNode));
+    const auto unregisterExporter = qScopeGuard([&] {
+        connection.unregisterObject(QString::fromLatin1(menuPath), QDBusConnection::UnregisterNode);
+    });
+
+    AppMenuModel model;
+    auto *tasksModel = model.findChild<TaskManager::TasksModel *>();
+    QVERIFY(tasksModel);
+    QObject::disconnect(tasksModel, nullptr, &model, nullptr);
+    tasksModel->blockSignals(true);
+
+    model.updateApplicationMenu(connection.baseService(), QString::fromLatin1(menuPath));
+    QTRY_VERIFY_WITH_TIMEOUT(!model.usingDesktopFallback(), 5000);
+    auto *fileAction = model.data(model.index(0, 0), AppMenuModel::ActionRole).value<QAction *>();
+    QVERIFY(fileAction && fileAction->menu());
+    QTRY_COMPARE_WITH_TIMEOUT(fileAction->menu()->actions().size(), 5, 5000);
+
+    const auto initialActions = fileAction->menu()->actions();
+    QCOMPARE(initialActions.at(0)->text(), QStringLiteral("Cu&t"));
+    QVERIFY(!initialActions.at(0)->isEnabled());
+    QVERIFY(!initialActions.at(0)->isVisible());
+    QCOMPARE(initialActions.at(0)->shortcut(), QKeySequence(QStringLiteral("Ctrl+S")));
+    QVERIFY(!initialActions.at(0)->property("_dbusmenu_icon_name").toString().isEmpty());
+    QVERIFY(initialActions.at(1)->isCheckable());
+    QVERIFY(initialActions.at(1)->isChecked());
+    QVERIFY(!initialActions.at(2)->menu());
+    QVERIFY(initialActions.at(3)->isSeparator());
+    QVERIFY(!initialActions.at(4)->isSeparator());
+
+    auto sendLayoutUpdated = [&](quint32 rev, int parentId) {
+        exporter.revision = rev;
+        auto signal = QDBusMessage::createSignal(QString::fromLatin1(menuPath),
+                                                 QString::fromLatin1(menuInterface),
+                                                 QStringLiteral("LayoutUpdated"));
+        signal.setArguments({QVariant::fromValue(rev), parentId});
+        QVERIFY(connection.send(signal));
+    };
+
+    // Reuse IDs while omitting default properties and changing toggle/submenu/separator types (#432).
+    exporter.layouts[1] = {
+        makeItem(10, {{QStringLiteral("label"), QStringLiteral("Open")}}),
+        makeItem(11, {{QStringLiteral("label"), QStringLiteral("Wrap")}, {QStringLiteral("toggle-type"), QStringLiteral("checkmark")}}),
+        makeItem(12, {{QStringLiteral("label"), QStringLiteral("Recent")}, {QStringLiteral("children-display"), QStringLiteral("submenu")}}),
+        makeItem(13, {{QStringLiteral("label"), QStringLiteral("Was separator")}}),
+        makeItem(14, {{QStringLiteral("type"), QStringLiteral("separator")}}),
+    };
+    sendLayoutUpdated(2u, 1);
+    QTRY_COMPARE_WITH_TIMEOUT(fileAction->menu()->actions().at(0)->text(), QStringLiteral("Open"), 5000);
+
+    const auto refreshed = fileAction->menu()->actions();
+    QCOMPARE(refreshed.size(), 5);
+    QVERIFY(refreshed.at(0)->isEnabled());
+    QVERIFY(refreshed.at(0)->isVisible());
+    QVERIFY(refreshed.at(0)->shortcut().isEmpty());
+    QVERIFY(refreshed.at(0)->property("_dbusmenu_icon_name").toString().isEmpty());
+    QVERIFY(refreshed.at(0)->icon().isNull());
+
+    QVERIFY(refreshed.at(1)->isCheckable());
+    QVERIFY(!refreshed.at(1)->isChecked());
+
+    QCOMPARE(refreshed.at(2)->text(), QStringLiteral("Recent"));
+    QVERIFY(refreshed.at(2)->menu() != nullptr);
+
+    QCOMPARE(refreshed.at(3)->text(), QStringLiteral("Was separator"));
+    QVERIFY(!refreshed.at(3)->isSeparator());
+
+    QVERIFY(refreshed.at(4)->isSeparator());
+
+    // Also verify radio <-> plain toggle-type and submenu removal on the same IDs (#432).
+    exporter.layouts[1] = {
+        makeItem(11,
+                 {{QStringLiteral("label"), QStringLiteral("Mode")},
+                  {QStringLiteral("toggle-type"), QStringLiteral("radio")},
+                  {QStringLiteral("toggle-state"), 1}}),
+        makeItem(12, {{QStringLiteral("label"), QStringLiteral("No submenu")}}),
+    };
+    sendLayoutUpdated(3u, 1);
+    QTRY_COMPARE_WITH_TIMEOUT(fileAction->menu()->actions().size(), 2, 5000);
+    QVERIFY(fileAction->menu()->actions().at(0)->isCheckable());
+    QVERIFY(fileAction->menu()->actions().at(0)->actionGroup() != nullptr);
+    QVERIFY(fileAction->menu()->actions().at(0)->isChecked());
+    QVERIFY(fileAction->menu()->actions().at(1)->menu() == nullptr);
+
+    exporter.layouts[1] = {
+        makeItem(11, {{QStringLiteral("label"), QStringLiteral("Mode")}}),
+    };
+    sendLayoutUpdated(4u, 1);
+    QTRY_COMPARE_WITH_TIMEOUT(fileAction->menu()->actions().size(), 1, 5000);
+    QVERIFY(!fileAction->menu()->actions().at(0)->isCheckable());
+    QVERIFY(fileAction->menu()->actions().at(0)->actionGroup() == nullptr);
+}
+
+void AppMenuModelTest::iconSourceRemoval_data()
+{
+    QTest::addColumn<bool>("layoutRefresh");
+    QTest::addColumn<bool>("removeName");
+    QTest::addColumn<bool>("kdeTitle");
+    QTest::newRow("layout-name") << true << true << false;
+    QTest::newRow("layout-data") << true << false << false;
+    QTest::newRow("properties-name") << false << true << false;
+    QTest::newRow("properties-data") << false << false << false;
+    QTest::newRow("properties-title-name") << false << true << true;
+}
+
+void AppMenuModelTest::iconSourceRemoval()
+{
+    QFETCH(bool, layoutRefresh);
+    QFETCH(bool, removeName);
+    QFETCH(bool, kdeTitle);
+
+    const QString originalTheme = QIcon::themeName();
+    const QStringList originalThemePaths = QIcon::themeSearchPaths();
+    const auto restoreTheme = qScopeGuard([&] {
+        QIcon::setThemeSearchPaths(originalThemePaths);
+        QIcon::setThemeName(originalTheme);
+    });
+    QIcon::setThemeSearchPaths(
+        QStandardPaths::locateAll(QStandardPaths::GenericDataLocation, QStringLiteral("icons"), QStandardPaths::LocateDirectory));
+    QIcon::setThemeName(QStringLiteral("breeze"));
+    const QString iconName = QStringLiteral("edit-cut");
+    const QSize iconSize(22, 22);
+    const QImage namedIcon = QIcon::fromTheme(iconName).pixmap(iconSize).toImage().convertToFormat(QImage::Format_ARGB32);
+    QVERIFY2(!namedIcon.isNull(), "Breeze must resolve the edit-cut theme icon");
+
+    QImage dataIcon(iconSize, QImage::Format_ARGB32);
+    dataIcon.fill(Qt::magenta);
+    QByteArray png;
+    QBuffer buffer(&png);
+    QVERIFY(buffer.open(QIODevice::WriteOnly));
+    QVERIFY(dataIcon.save(&buffer, "PNG"));
+
+    const QString exporterConnectionName = QStringLiteral("IconMenuExporter");
+    const auto disconnectExporter = qScopeGuard([&] {
+        QDBusConnection::disconnectFromBus(exporterConnectionName);
+    });
+    auto connection = QDBusConnection::connectToBus(QDBusConnection::SessionBus, exporterConnectionName);
+    QVERIFY(connection.isConnected());
+
+    const QString iconNameKey = QStringLiteral("icon-name");
+    const QString iconDataKey = QStringLiteral("icon-data");
+    const QString path = QString::fromLatin1(menuPath);
+    FakeMenuObject exporter;
+    exporter.includeFile = false;
+    exporter.aboutProperties = {{iconNameKey, iconName}, {iconDataKey, png}};
+    if (kdeTitle) {
+        exporter.aboutProperties.insert(QStringLiteral("x-kde-title"), true);
+    }
+    QVERIFY(connection.registerVirtualObject(path, &exporter, QDBusConnection::SingleNode));
+    const auto unregisterExporter = qScopeGuard([&] {
+        connection.unregisterObject(path, QDBusConnection::UnregisterNode);
+    });
+
+    DBusMenuImporter importer(connection.baseService(), path);
+    QTRY_VERIFY(importer.actionForId(2));
+    QAction *action = importer.actionForId(2);
+    auto *widgetAction = qobject_cast<QWidgetAction *>(action);
+    auto *titleWidget = widgetAction ? qobject_cast<QToolButton *>(widgetAction->defaultWidget()) : nullptr;
+    QCOMPARE(titleWidget != nullptr, kdeTitle);
+    const auto actionIcon = [&] {
+        const QIcon icon = titleWidget ? titleWidget->icon() : action->icon();
+        return icon.pixmap(iconSize).toImage().convertToFormat(QImage::Format_ARGB32);
+    };
+    QCOMPARE(actionIcon(), namedIcon);
+
+    const QString removedKey = removeName ? iconNameKey : iconDataKey;
+    const QString changedLabel = QStringLiteral("Updated");
+    const QString interface = QString::fromLatin1(menuInterface);
+    if (layoutRefresh) {
+        exporter.aboutProperties.remove(removedKey);
+        exporter.aboutLabel = changedLabel;
+        auto signal = QDBusMessage::createSignal(path, interface, QStringLiteral("LayoutUpdated"));
+        signal.setArguments({1u, 0});
+        QVERIFY(connection.send(signal));
+    } else {
+        const DBusMenuItemList updated{{2, {{QStringLiteral("label"), changedLabel}}}};
+        const DBusMenuItemKeysList removed{{2, {removedKey}}};
+        auto signal = QDBusMessage::createSignal(path, interface, QStringLiteral("ItemsPropertiesUpdated"));
+        signal.setArguments({QVariant::fromValue(updated), QVariant::fromValue(removed)});
+        QVERIFY(connection.send(signal));
+    }
+    QTRY_COMPARE(action->text(), changedLabel);
+    QCOMPARE(importer.actionForId(2), action);
+    QCOMPARE(actionIcon(), removeName ? dataIcon : namedIcon);
+}
+
+void AppMenuModelTest::searchStripsMnemonicsAndKeepsLiteralAmpersands()
+{
+    DBusMenuTypes_register();
+
+    struct MnemonicMenuExporter final : public QDBusVirtualObject {
+        QString introspect(const QString &) const override
+        {
+            return {};
+        }
+
+        bool handleMessage(const QDBusMessage &message, const QDBusConnection &connection) override
+        {
+            if (message.interface() != QLatin1String(menuInterface)) {
+                return false;
+            }
+            if (message.member() == QLatin1String("GetLayout")) {
+                const int parentId = message.arguments().at(0).toInt();
+                DBusMenuLayoutItem root;
+                root.id = parentId;
+                if (parentId == 0) {
+                    root.children = {item(1, QStringLiteral("_Edit"), true)};
+                } else if (parentId == 1) {
+                    root.children = {
+                        item(10, QStringLiteral("Cu_t")),
+                        item(11, QStringLiteral("P_aste")),
+                        item(12, QStringLiteral("_Save & Exit")),
+                        item(13, QStringLiteral("Plain")),
+                    };
+                }
+                connection.send(message.createReply({QVariant::fromValue(1u), QVariant::fromValue(root)}));
+                return true;
+            }
+            if (message.member() == QLatin1String("AboutToShow")) {
+                connection.send(message.createReply(QVariant(false)));
+                return true;
+            }
+            if (message.member() == QLatin1String("Event")) {
+                connection.send(message.createReply());
+                return true;
+            }
+            return false;
+        }
+    };
+
+    const QString exporterConnectionName = QStringLiteral("MnemonicMenuExporter");
+    const auto disconnectExporter = qScopeGuard([&] {
+        QDBusConnection::disconnectFromBus(exporterConnectionName);
+    });
+    QDBusConnection connection = QDBusConnection::connectToBus(QDBusConnection::SessionBus, exporterConnectionName);
+    QVERIFY(connection.isConnected());
+
+    MnemonicMenuExporter exporter;
+    QVERIFY(connection.registerVirtualObject(QString::fromLatin1(menuPath), &exporter, QDBusConnection::SingleNode));
+    const auto unregisterExporter = qScopeGuard([&] {
+        connection.unregisterObject(QString::fromLatin1(menuPath), QDBusConnection::UnregisterNode);
+    });
+
+    AppMenuModel model;
+    auto *tasksModel = model.findChild<TaskManager::TasksModel *>();
+    QVERIFY(tasksModel);
+    QObject::disconnect(tasksModel, nullptr, &model, nullptr);
+    tasksModel->blockSignals(true);
+
+    model.updateApplicationMenu(connection.baseService(), QString::fromLatin1(menuPath));
+    QTRY_VERIFY_WITH_TIMEOUT(!model.usingDesktopFallback(), 5000);
+    auto *editAction = model.data(model.index(0, 0), AppMenuModel::ActionRole).value<QAction *>();
+    QVERIFY(editAction && editAction->menu());
+    QTRY_COMPARE_WITH_TIMEOUT(editAction->menu()->actions().size(), 4, 5000);
+
+    model.initializeSearch();
+    auto *searchBar = model.m_searchMenu->findChild<QLineEdit *>();
+    QVERIFY(searchBar);
+
+    searchBar->setText(QStringLiteral("Cut"));
+    QCOMPARE(model.m_currentSearchActions.size(), 1);
+    QCOMPARE(model.m_currentSearchActions.constFirst()->text(), QStringLiteral("Cu&t"));
+
+    searchBar->setText(QStringLiteral("Paste"));
+    QCOMPARE(model.m_currentSearchActions.size(), 1);
+    QCOMPARE(model.m_currentSearchActions.constFirst()->text(), QStringLiteral("P&aste"));
+
+    searchBar->setText(QStringLiteral("Save & Exit"));
+    QCOMPARE(model.m_currentSearchActions.size(), 1);
+    QCOMPARE(model.m_currentSearchActions.constFirst()->text(), QStringLiteral("&Save && Exit"));
+
+    searchBar->setText(QStringLiteral("&"));
+    QCOMPARE(model.m_currentSearchActions.size(), 1);
+    QCOMPARE(model.m_currentSearchActions.constFirst()->text(), QStringLiteral("&Save && Exit"));
+
+    searchBar->setText(QStringLiteral("&&"));
+    QCOMPARE(model.m_currentSearchActions.size(), 0);
+
+    searchBar->setText(QStringLiteral("Plain"));
+    QCOMPARE(model.m_currentSearchActions.size(), 1);
+    QCOMPARE(model.m_currentSearchActions.constFirst()->text(), QStringLiteral("Plain"));
+
+    // Many matches are capped, unchanged match sets do not churn the visible
+    // popup, and narrowing still reaches items past the cap (#434).
+    for (int i = 0; i < 80; ++i) {
+        editAction->menu()->addAction(QStringLiteral("Bulk Command %1").arg(i));
+    }
+    model.m_searchMenu->popup(QPoint(0, 0));
+    QVERIFY(model.m_searchMenu->isVisible());
+
+    int actionEvents = 0;
+    struct ActionEventCounter final : QObject {
+        int *count = nullptr;
+        bool eventFilter(QObject *, QEvent *event) override
+        {
+            if (event->type() == QEvent::ActionAdded || event->type() == QEvent::ActionRemoved) {
+                ++(*count);
+            }
+            return false;
+        }
+    } counter;
+    counter.count = &actionEvents;
+    model.m_searchMenu->installEventFilter(&counter);
+
+    searchBar->setText(QStringLiteral("Bulk"));
+    QCOMPARE(model.m_currentSearchActions.size(), 50);
+    actionEvents = 0;
+    searchBar->setText(QStringLiteral("Bulk Command"));
+    QCOMPARE(model.m_currentSearchActions.size(), 50);
+    QCOMPARE(actionEvents, 0);
+
+    searchBar->setText(QStringLiteral("Bulk Command 79"));
+    QCOMPARE(model.m_currentSearchActions.size(), 1);
+    QCOMPARE(model.m_currentSearchActions.constFirst()->text(), QStringLiteral("Bulk Command 79"));
+
+    searchBar->clear();
+    QVERIFY(model.m_currentSearchActions.isEmpty());
+    model.m_searchMenu->removeEventFilter(&counter);
+    model.m_searchMenu->hide();
 }
 
 void AppMenuModelTest::destroyedSearchAction()
