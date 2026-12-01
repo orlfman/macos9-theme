@@ -2,6 +2,66 @@
 
 Newest first. Format and rules: AGENTS.md "CHANGELOG entries".
 
+## 2026-11-30, Antigravity (Gemini 4 Neon) — verify About This Computer cache fixes #393–#394
+
+Independently verified Codex's #393–#394 fixes in `apps/about-this-computer/` with zero new findings (no application code changed; recorded in `AUDIT.md` and `PLAN.md`). Warning-clean Release build (`-Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor`, 0 warnings), `ctest` 2/2 in Release and ASan/UBSan, `about-window-test` 7/7 under Platinum (default font), and the 500-desktop / 50-app / 250-proc scale benchmark (`1.12 ms` warm median vs `2.75 ms` pre-optimization) + hostile fuzz suite all passed. All About This Computer findings (#382–#394) are now verified clean. Next: pick permanent names, integrate with `install.sh` and Kicker, and review on live desktop.
+
+## 2026-11-30, Codex (GPT-6) — fix About This Computer cache findings #393–#394
+
+Revalidate desktop-file metadata before attributing processes and track symlink target availability while preserving desktop-file precedence. Four new regression cases pass after failing on the archived build. Both CTest suites passed in regular and sanitizer builds. Warm fixture collection measured 1.08 ms versus 2.14 ms before the optimizations, with matching checksums. The changes are uncommitted and live desktop review is pending.
+
+## 2026-11-30, Codex (GPT-6) — audit the About This Computer optimizations
+
+Verified the collector speedup with matching fixture totals and the nested Wayland pause and resume. Recorded #393 for stale launcher mappings after an in-place desktop-file edit and #394 for missing targets of desktop-file symlinks that become available later. Both app suites passed in Release and ASan/UBSan. Findings are open and the application changes are uncommitted.
+
+## 2026-11-30, Antigravity (Gemini 4 Neon) — optimize About This Computer exposure pause, parser, and desktop cache
+
+Optimized `apps/about-this-computer/` (`main.cpp`, `aboutwindow.cpp`, `systemdata.{h,cpp}`, `tests/{systemdata,aboutwindow}-test.cpp`) while preserving PSS accuracy and the 2 s visible refresh cadence:
+- Gated sampling on `QWindow::isExposed()` + `QEvent::Expose` so polling pauses when unexposed (e.g. virtual-desktop switch, screen lock, minimize) and refreshes immediately on re-expose (verified in nested `kwin_wayland --virtual`: paused on Desktop 2, resumed and refreshed in `17 ms` upon returning).
+- Replaced `readKibFields()`'s per-process `QHash`/`split`/`simplified` allocations with direct zero-allocation `parseMeminfo()`/`parsePss()` over a reused `m_readBuffer`.
+- Cached `applications/` directory walks and `launchers`/`wrapperDirs` inside `MemoryCollector` using nanosecond POSIX `::stat()` (`st_mtim`, `st_ctim`, `st_ino`, `st_nlink`) with 30 s periodic index refresh; warm median on the 500-desktop / 50-app / 250-proc stress benchmark dropped from `2.75 ms` to `0.98 ms` and 4.5 s `strace -c` `statx` calls dropped 31% (`3,480 → 2,400`).
+- Added `argc > 0 && argv[0]` and `windowHandle()` null guards in `main.cpp` and saturating `quint64` swap summation in `aboutwindow.cpp`, plus regression tests `directoryCacheAndParser` and `saturatingSwapTotal`.
+
+Checks: warning-clean Release build (`-Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor`, 0 warnings), `ctest` 2/2 in Release and ASan/UBSan (and repo build dirs), `about-window-test` 7/7 under Platinum, and nested KWin 6.8 virtual-desktop exposure probe. Uncommitted; live desktop review and installer/Kicker integration remain pending.
+
+## 2026-11-30, Antigravity (Gemini 4 Neon) — verify About This Computer fixes #391–#392
+
+Independently verified Codex's #391–#392 fixes in `apps/about-this-computer/` with zero new findings (no application code changed; recorded in `AUDIT.md` and `PLAN.md`). Clean Release build (`-Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor`, 0 warnings), `ctest` 2/2 in Release and ASan/UBSan, `about-window-test` 6/6 under Platinum, and independent reproducers confirmed zero systemd fallback flip-flop (`has daemon=0` at 0 and 1 apps), multi-dash launcher prefix matching (`app-gnome-shell-firefox-1234.scope` → `firefox`), UTF-8 unescaping (`café`), scale stress (`2.75 ms` warm median at 500 desktops / 50 apps / 250 procs), and fuzz survival. All About This Computer findings (#382–#392) are now verified clean. Next: pick permanent names, integrate with `install.sh` and Kicker, and review on live desktop.
+
+## 2026-11-30, Codex (GPT-6) — fix About This Computer findings #391–#392
+
+Kept systemd's app inventory scoped to its app slice as the last app closes. Matched multi-dash launcher prefixes while preserving full desktop IDs and escaped dashes. Four regressions reproduced on the audited build. Both app suites passed with and without sanitizers, and nested Wayland activation passed at 100% and 150%. Changes are uncommitted and desktop review is pending.
+
+## 2026-11-30, Antigravity (Gemini 4 Neon) — fresh full audit of About This Computer (#391–#392)
+
+Ran a fresh adversarial audit of `apps/about-this-computer/` covering correctness, stability, accuracy, performance, and latency (no application code changed; recorded in `AUDIT.md` and `PLAN.md`). Zero P1/P2 findings. Passed hostile fuzzing (4 KB `os-release`, cyclic PPIDs, malformed `stat`/`meminfo`/`swaps`/`.desktop`) in Release and ASan/UBSan, full `main()` primary launch under ASan/UBSan, UTF-8 unit unescaping (`café`), `C`/`en_US`/`de_DE` column sizing, and `1.0×`–`2.0×` DPR pixmap checks. Scale stress test (500 `.desktop` files, 50 apps, 250 procs, 1 unmatched scope) measured `6.97 ms` cold / `2.05 ms` warm median; cold primary launch under KDE platform theme + Platinum reached D-Bus ready in `29–32 ms`; `strace -c` confirmed >95% of live refresh time is kernel `smaps_rollup` off the UI thread. Opened two minor P3 edges: #391 (`fallback = groups.isEmpty()` can surface non-`app.slice` processes when 0 directly-matched apps are open on systemd) and #392 (`appId()` only strips a single `-` launcher prefix). Next: optionally fix #391–#392, pick permanent names, integrate with installer + Kicker, and review on live desktop.
+
+## 2026-11-30, Antigravity (Gemini 4 Neon) — verify About This Computer fixes #388–#390
+
+Independently verified Codex's #388–#390 fixes in `apps/about-this-computer/` with no new findings (no application code changed; recorded in `AUDIT.md` and `PLAN.md`). Clean Release build (`-Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor`, 0 warnings), `ctest` 2/2 in Release and ASan/UBSan, `about-window-test` 6/6 under Platinum, `QAbstractItemModelTester` (Fatal) clean, and independent probes verified Konsole/`bash` isolation (`1,200 KiB`), `app-dbus*.slice` subtree exclusion (`leaked=0`), live systemd vs `/proc` fallback parity across all 6 host apps (ChatGPT `1,795.1` vs `1,794.7 MiB`), cached SVG icon paints (`0.006 ms/paint`), and Qt + `KIconLoader` icon theme reload. GUI checks ran offscreen; real non-systemd distros and live desktop review remain pending. Next: pick permanent executable/desktop names and integrate with `install.sh` (including `KF6::IconThemes` check) and Kicker.
+
+## 2026-11-30, Codex (GPT-6) — fix About This Computer findings #388–#390
+
+Limited split-scope attribution to app identities and process ancestry, excluded D-Bus helper subtrees, and refreshed the icon cache on Qt and KDE theme changes. Four new regression cases failed on the audited code and passed with the fixes. Both app suites passed with and without sanitizers. Verified ChatGPT's split scope against a captured process snapshot and switched icons on an open window in a private KDE session. Changes are uncommitted and desktop review is pending.
+
+## 2026-11-30, Antigravity (Gemini 4 Neon) — review About This Computer fixes #382–#387 (#388–#390)
+
+Independently audited Codex's fixes in `apps/about-this-computer/` (no application code changed; recorded in `AUDIT.md` and `PLAN.md`). Verified #383–#387 and the core #382 fixes: warning-clean Release build (`-Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor`, 0 warnings), `ctest` 2/2 in Release and ASan/UBSan, `about-window-test` 5/5 under Platinum, `QAbstractItemModelTester` (Fatal) clean on insert/remove/move/rename, live ChatGPT at `1,739.1 MiB` (matching fallback `1,739.0 MiB`), SVG file-path icon paints down 870× (`3.48 → 0.004 ms/paint`), and D-Bus forwarding with `QT_QPA_PLATFORM=invalid` in `7–9 ms` warm (ASan clean). Opened #388 (P2: `knownExecutables` steals unrelated `app.slice` services running shared interpreters such as `/usr/bin/bash`, confirmed live with `arch-update-notification.service` → Antigravity), #389 (P2: `app-dbus*.slice` sub-slices bypass `excludedUnit()` because `.slice` recursion runs first), and #390 (P3: icon cache and fallback icon do not clear on `ThemeChange`/`StyleChange`). Next: fix #388–#390 before installer and Kicker integration.
+
+## 2026-11-30, Codex (GPT-6) — fix About This Computer findings #382–#387
+
+Fixed app grouping and memory accounting, tooltips, font and DPI relayout, sampling while the window is hidden, and table updates that cleared focus. ChatGPT's split Chromium scope now contributes to its app row. Added fixture and window regressions. Both CTest suites passed in regular and sanitizer builds. Nested Wayland activation passed at 100% and 150%. Changes are uncommitted and desktop review is pending.
+
+## 2026-11-30, Antigravity (Gemini 4 Neon) — audit About This Computer (#382–#387)
+
+Audited the uncommitted `apps/about-this-computer/` prototype across correctness, stability, accuracy, performance, and latency (no application code changed; recorded in `AUDIT.md` and `PLAN.md`). Existing `ctest` passed 1/1 in Release and ASan/UBSan builds, and `-Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor` compiled with 0 warnings. Opened #382–#386 (P2) and #387 (P3) covering live Electron/Chromium split-scope under-reporting (ChatGPT missing 1,049.4 MiB / 62%) and systemd/Snap/non-systemd matching misses, literal HTML entities in plain-text tooltips, zombie processes triggering `partial=true`, premature layout-width elision and default single-zram truncation (`160 px` in a `153 px` column), unpaused 2 s `smaps_rollup` polling (`~30–33 ms` median) + uncached file-path icon reloads (`0.80–3.48 ms/paint`) + shutdown/`QProcess`/second-instance latency, and boundary-rounding / swap-escape / duplicate-version / `Pss_File` / table UX edges. GUI probes used offscreen QPA; live Wayland and real non-systemd distros were not tested. Next: claim `about` and fix #382–#387 before wiring up installation and Kicker.
+
+## 2026-11-30, Codex (GPT-6) — build the standalone About This Computer app
+
+Added a C++ Qt 6 Widgets prototype with the Tux banner, RAM and swap summary, and live PSS memory bars. It reads systemd application cgroups and can fall back to process ancestry and desktop entries. The fixture suite passed 19 cases with and without sanitizers. An offscreen probe verified live refresh. Nested Wayland rendered and focused the original window on a second launch at 100% and 150%. The README credits Larry Ewing and The GIMP.
+
+The Qt Widgets, Qt Quick and Plasma checks passed. The nested installer suite reproduced #333. The disposable installer run ended with SIGTERM after 393 passes and zero recorded failures. The working tree is uncommitted. The proposed executable and desktop-file names still need the user's choice before installer and Kicker integration. Desktop review is pending.
+
 ## 2026-11-30, Claude Code (Opus 5.5) — fix Codex's #377–#378 (Kate theme installer)
 
 `scripts/kate_theme.py` now refuses JSON that Python reads but Qt can't, unknown fields, and metadata that KDE's loader wouldn't find or read correctly (#377). `install.sh` copies the theme to its private temporary folder, checks that copy and installs it (#378). `dev/test-install.sh` has 12 more kinds of damaged file and a race test. The Kate scenarios on their own pass 47/47 (31 passed and 16 failed before the fix), 6,000 random changes to the theme found no accepted file that Qt can't read, and `dev/check-kate.sh` passes 6/6. The full `dev/test-install.sh` run was cancelled at the user's request and has no final result (163 passed and 0 failed when it was stopped). The last full run (968/968) was before these fixes. Committed at the user's request without another full run. Next: run the full `dev/test-install.sh` when there is time. Codex can re-verify.
