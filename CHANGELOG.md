@@ -2,6 +2,16 @@
 
 Newest first. Format and rules: AGENTS.md "CHANGELOG entries".
 
+## 2026-12-01, Claude Code (Claude Opus 5.5) — publish Platinum Global Menu as its own repo
+
+At the user's request, pushed the #432–#439 fixes and docs, then created the public repo https://github.com/orlfman/platinum-global-menu. The local checkout is `~/Files/Archive/projects/platinum-global-menu`. `git subtree split` kept ChathurangaBW's original commits as well as ours. The split matched `plasma/globalmenu/` exactly before the standalone changes. The fork's main branch is still at `4a24e4d`, the commit we imported.
+
+The standalone repo has a new README and changelog, full license texts and a plain CMake install. It leaves out the fork's `install.sh` (which downloads the fork's code), system installer (which looks for `org.chathuranga.globalmenu`), packaging, workflows, docs and screenshots. Those files are still in `plasma/globalmenu/`, but the theme doesn't use those installers.
+
+Also added 2026-12-01 to the change notices in the 7 menu files changed that day. Theme copy: Release with `-Werror`, CTest 9/9. Standalone: Release with `-Werror`, CTest 8/8 (without the removed installer test). A staged install and its manifest matched, and the plugin had no missing libraries or symbols. No private text was found in the published files or history. The first pre-publish check failed to run because of a command error, so the full check was done right after publishing. No workflows ran.
+
+The repos don't sync automatically. The standalone widget uses the same ID as the theme's, so they shouldn't both be installed. Neither was installed on the live desktop in this session. Live desktop review is pending.
+
 ## 2026-12-01, Claude Code (Claude Opus 5.5) — verify Global Menu fixes #438–#439
 
 Verification only, no component code changed and no new findings. Release (no warnings) and ASan/UBSan suites passed 9/9 each, and the model and fallback tests each passed 10 runs in a row. Codex's new tests failed on Gemini's versions in the 3 expected icon cases and the restart timeout case. Eight sanitizer probe modes had no reports. The search and heading-switch speedups are unchanged. Probe: `dev/build/global-menu-verify-438.4hG8dE/` (ignored by git).

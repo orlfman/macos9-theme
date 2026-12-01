@@ -2,6 +2,8 @@
 
 ## Status
 
+**Platinum Global Menu #432–#439 pushed and standalone repo published, 2026-12-01 (Claude Code, Claude Opus 5.5).** The fixes are in `2516b97`. At the user's request, the menu also has its own public repo, https://github.com/orlfman/platinum-global-menu (local checkout `~/Files/Archive/projects/platinum-global-menu`). `plasma/globalmenu/` is still what the theme builds, and the repos don't sync automatically, so menu fixes need to be copied between them. **Next:** live desktop review.
+
 **Platinum Global Menu #438–#439 verified, 2026-12-01 (Claude Code, Claude Opus 5.5, working tree).** No new findings and no component code changed. Codex's new tests fail on the earlier code in the expected cases and pass with the fixes. Release and ASan/UBSan passed 9/9 each. #432–#435 and #437–#439 are verified. #436 is accepted for now by the user on 2026-12-01 ("its fine, for now"). **Next:** install and live desktop review, then commit when the user asks. Nothing is committed. [Audit](AUDIT.md#2026-12-01-claude-code-claude-opus-55--verify-codexs-global-menu-fixes-438439)
 
 **Platinum Global Menu #438–#439 fixed and verified, 2026-12-01 (Codex GPT-6, working tree).** Full layouts and property signals reselect icons after source changes. Restart Plasma Shell stops after a systemd query timeout. Release (`-Werror`) and ASan/UBSan passed 9/9 each. Live desktop review is pending. [Audit](AUDIT.md#2026-12-01-codex-gpt-6--fix-global-menu-findings-438439)
