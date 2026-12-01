@@ -12,6 +12,7 @@
 #include <QPointer>
 #include <memory>
 
+class QAction;
 class QQuickItem;
 class QMenu;
 
@@ -61,15 +62,18 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+    QAction *actionAt(int idx) const;
     QMenu *createMenu(int idx) const;
     void setCurrentIndex(int currentIndex);
     void onMenuAboutToHide();
     void restoreSourceMenu();
+    void closeCurrentMenu();
 
     int m_currentIndex = -1;
     int m_viewType = FullView;
     QPointer<QMenu> m_currentMenu;
     QPointer<QMenu> m_sourceMenu;
+    QPointer<QAction> m_sourceAction;
     std::unique_ptr<QMenu> m_popupMenu;
     QPointer<QQuickItem> m_buttonGrid;
     QPointer<QAbstractItemModel> m_model;

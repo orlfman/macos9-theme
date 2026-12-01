@@ -6,14 +6,18 @@
     SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
+// Modified by the Platinum theme on 2026-11-30.
+
 #include "appmenumodel.h"
 #include "desktopfallback.h"
 
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDBusServiceWatcher>
+#include <QEvent>
 #include <QGuiApplication>
 #include <QMenu>
+#include <QSet>
 
 #include <KLocalizedString>
 #include <QLineEdit>
@@ -102,10 +106,12 @@ void AppMenuModel::initializeSearch()
         m_searchMenu.reset(new QMenu);
         auto *searchAction = new QWidgetAction(this);
         auto *searchBar = new QLineEdit;
+        m_searchBar = searchBar;
         searchBar->setClearButtonEnabled(true);
         searchBar->setPlaceholderText(i18n("Search…"));
         searchBar->setMinimumWidth(200);
         searchBar->setContentsMargins(4, 4, 4, 4);
+        searchBar->installEventFilter(this);
         connect(m_tasksModel, &TaskManager::TasksModel::activeTaskChanged, searchBar, [searchBar]() {
             searchBar->setText(QString());
         });
@@ -225,8 +231,6 @@ void AppMenuModel::insertSearchActionsIntoMenu(const QString &filter)
 
     const auto actions = flatActionList();
     for (const auto &action : actions) {
-        connect(action, &QObject::destroyed, this, &AppMenuModel::modelNeedsUpdate,
-                Qt::ConnectionType(Qt::QueuedConnection | Qt::UniqueConnection));
         if (action->isEnabled() && action->isVisible() && !action->isSeparator()
             && action->text().contains(filter, Qt::CaseInsensitive)) {
             m_searchAction->menu()->addAction(action);
@@ -247,6 +251,7 @@ void AppMenuModel::showDesktopFallback()
     QMenu *fallback = m_desktopFallback->menu();
     const bool modelChanged = m_menu != fallback;
     m_menu = fallback;
+    m_applicationActions.clear();
     setMenuAvailable(true);
     setVisible(true);
     if (modelChanged) {
@@ -311,13 +316,34 @@ QList<QAction *> AppMenuModel::flatActionList()
     if (!m_menuAvailable || !m_menu) {
         return ret;
     }
-    const auto actions = m_menu->findChildren<QAction *>();
-    for (auto &action : actions) {
-        if (action->menu() == nullptr) {
-            ret << action;
+    // Follow the currently exported hierarchy. A removed branch may still
+    // have live QObjects until deferred deletion runs.
+    QSet<QMenu *> visited;
+    const auto collect = [&](auto &self, QMenu *menu) -> void {
+        if (visited.contains(menu)) {
+            return;
         }
-    }
+        visited.insert(menu);
+        const auto actions = menu->actions();
+        for (QAction *action : actions) {
+            if (QMenu *submenu = action->menu()) {
+                self(self, submenu);
+            } else {
+                ret.append(action);
+            }
+        }
+    };
+    collect(collect, m_menu);
     return ret;
+}
+
+bool AppMenuModel::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_searchBar.data() && event->type() == QEvent::Show) {
+        m_searchBar->setFocus(Qt::PopupFocusReason);
+        m_searchBar->selectAll();
+    }
+    return QAbstractListModel::eventFilter(watched, event);
 }
 
 QVariant AppMenuModel::data(const QModelIndex &index, int role) const
@@ -357,36 +383,40 @@ QVariant AppMenuModel::data(const QModelIndex &index, int role) const
     return {};
 }
 
-void AppMenuModel::connectApplicationActions()
+void AppMenuModel::applicationActionChanged()
 {
-    if (!m_importer || !m_menu || usingDesktopFallback()) {
+    const int row = m_applicationActions.indexOf(qobject_cast<QAction *>(sender()));
+    if (row >= 0) {
+        const QModelIndex changed = index(row, 0);
+        Q_EMIT dataChanged(changed, changed);
+    }
+}
+
+void AppMenuModel::updateApplicationActions()
+{
+    const auto actions = m_menu->actions();
+    if (std::ranges::equal(actions, m_applicationActions, {}, {}, &QPointer<QAction>::data)) {
+        if (m_searchBar && !m_searchBar->text().isEmpty()) {
+            insertSearchActionsIntoMenu(m_searchBar->text());
+        }
         return;
     }
 
-    const auto actions = m_menu->actions();
+    m_applicationActions.clear();
     for (QAction *action : actions) {
-        connect(action, &QAction::changed, this, [this, action] {
-            if (m_menuAvailable && m_menu && !usingDesktopFallback()) {
-                const int actionIdx = m_menu->actions().indexOf(action);
-                if (actionIdx > -1) {
-                    const QModelIndex modelIdx = index(actionIdx, 0);
-                    Q_EMIT dataChanged(modelIdx, modelIdx);
-                }
-            }
-        });
-
-        connect(action, &QAction::destroyed, this, &AppMenuModel::modelNeedsUpdate);
-
-        if (action->menu()) {
+        m_applicationActions.append(action);
+        if (connect(action, &QAction::changed, this, &AppMenuModel::applicationActionChanged, Qt::UniqueConnection)
+            && action->menu()) {
             m_importer->updateMenu(action->menu());
         }
     }
+    Q_EMIT modelNeedsUpdate();
 }
 
 void AppMenuModel::updateApplicationMenu(const QString &serviceName, const QString &menuObjectPath)
 {
     if (m_serviceName == serviceName && m_menuObjectPath == menuObjectPath) {
-        if (m_importer) {
+        if (m_importer && usingDesktopFallback()) {
             QMetaObject::invokeMethod(m_importer.get(), "updateMenu", Qt::QueuedConnection);
         }
         return;
@@ -423,7 +453,9 @@ void AppMenuModel::updateApplicationMenu(const QString &serviceName, const QStri
             return;
         }
         if (menu != applicationMenu) {
-            Q_EMIT modelNeedsUpdate();
+            if (m_searchBar && !m_searchBar->text().isEmpty()) {
+                insertSearchActionsIntoMenu(m_searchBar->text());
+            }
             return;
         }
 
@@ -435,10 +467,9 @@ void AppMenuModel::updateApplicationMenu(const QString &serviceName, const QStri
         }
 
         m_menu = applicationMenu;
-        connectApplicationActions();
         setMenuAvailable(true);
         setVisible(true);
-        Q_EMIT modelNeedsUpdate();
+        updateApplicationActions();
     });
 
     connect(m_importer.get(), &DBusMenuImporter::actionActivationRequested, this, [this](QAction *action) {

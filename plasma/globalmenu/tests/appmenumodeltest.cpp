@@ -1,17 +1,27 @@
 // SPDX-FileCopyrightText: 2026 ChathurangaBW
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Modified by the Platinum theme on 2026-11-26.
+// Modified by the Platinum theme on 2026-11-30.
 
 #include "appmenumodel.h"
+#include "appmenuapplet.h"
+#include <KPluginMetaData>
+#include <QApplication>
+#include <QQuickItem>
+#include <QQuickWindow>
+#include <QScreen>
 #include "dbusmenutypes_p.h"
 
 #include <QAction>
 #include <QDBusConnection>
 #include <QDBusMessage>
 #include <QDBusVirtualObject>
+#include <QEvent>
 #include <QMenu>
 #include <QLineEdit>
+#include <QScopeGuard>
+#include <QSignalSpy>
 #include <QTest>
+#include <QTimer>
 #include <QVariant>
 
 namespace
@@ -93,19 +103,38 @@ public:
             root.id = parentId;
             if (parentId == 0) {
                 if (includeRoot) {
-                    root.children.append(item(1, QStringLiteral("_File"), true));
-                    root.children.append(item(2, QStringLiteral("_About")));
+                    if (includeFile) {
+                        root.children.append(item(1, QStringLiteral("_File"), true));
+                    }
+                    root.children.append(item(2, aboutLabel));
                 }
             } else if (parentId == 1 && includeOpen) {
-                root.children.append(item(10, QStringLiteral("_Open")));
+                if (replaceSubmenuItems) {
+                    root.children.append(item(11, QStringLiteral("_Save")));
+                    root.children.append(item(12, QStringLiteral("_Export the selected documents to another directory")));
+                } else {
+                    root.children.append(item(10, QStringLiteral("_Open")));
+                }
             }
-            connection.send(message.createReply({QVariant::fromValue(1u), QVariant::fromValue(root)}));
+            auto reply = message.createReply({QVariant::fromValue(1u), QVariant::fromValue(root)});
+            if (delayFileLayout && parentId == 1) {
+                message.setDelayedReply(true);
+                QTimer::singleShot(40, this, [connection, reply] { connection.send(reply); });
+            } else {
+                connection.send(reply);
+            }
             return true;
         }
 
         if (message.member() == QLatin1String("AboutToShow")) {
             aboutToShowIds.append(message.arguments().at(0).toInt());
-            connection.send(message.createReply(QVariant(false)));
+            auto reply = message.createReply(QVariant(aboutToShowNeedUpdate));
+            if (holdFileAboutToShow && message.arguments().at(0).toInt() == 1) {
+                message.setDelayedReply(true);
+                heldReply = reply;
+            } else {
+                connection.send(reply);
+            }
             return true;
         }
 
@@ -128,9 +157,16 @@ public:
         return false;
     }
 
+    QString aboutLabel = QStringLiteral("_About");
+    bool holdFileAboutToShow = false;
+    bool aboutToShowNeedUpdate = false;
+    QDBusMessage heldReply;
     int getLayoutCalls = 0;
     bool includeRoot = true;
+    bool includeFile = true;
+    bool delayFileLayout = false;
     bool includeOpen = true;
+    bool replaceSubmenuItems = false;
     QList<int> aboutToShowIds;
     QList<Event> events;
 };
@@ -147,11 +183,22 @@ private Q_SLOTS:
 
 void AppMenuModelTest::fallbackApplicationFallback()
 {
-    QDBusConnection connection = QDBusConnection::sessionBus();
+    // Register the exporter on a dedicated bus connection so QtDBus routes
+    // calls through dbus-daemon rather than its same-connection localMessage
+    // shortcut, where QDBusMessage::createReply() populates localReply and
+    // bypasses setDelayedReply(true) (#424, #428, #430).
+    const QString exporterConnectionName = QStringLiteral("FakeMenuExporter");
+    const auto disconnectExporter = qScopeGuard([&] {
+        QDBusConnection::disconnectFromBus(exporterConnectionName);
+    });
+    QDBusConnection connection = QDBusConnection::connectToBus(QDBusConnection::SessionBus, exporterConnectionName);
     QVERIFY(connection.isConnected());
 
     FakeMenuObject fakeMenu;
     QVERIFY(connection.registerVirtualObject(QString::fromLatin1(menuPath), &fakeMenu, QDBusConnection::SingleNode));
+    const auto unregisterExporter = qScopeGuard([&] {
+        connection.unregisterObject(QString::fromLatin1(menuPath), QDBusConnection::UnregisterNode);
+    });
 
     AppMenuModel model;
     QVERIFY(model.menuAvailable());
@@ -211,26 +258,196 @@ void AppMenuModelTest::fallbackApplicationFallback()
     QVERIFY(searchBar);
     searchBar->setText(QStringLiteral("Open"));
     QCOMPARE(model.m_currentSearchActions.size(), 1);
-    QPointer<QAction> removedAction = openAction;
-    fakeMenu.includeOpen = false;
+
+    // Replacing submenu items while open must never reset top-level bar rows or
+    // transiently drop the open menu's action count to zero (#418).
+    struct NeverEmptyFilter final : QObject {
+        QMenu *menu = nullptr;
+        bool sawEmpty = false;
+        bool eventFilter(QObject *watched, QEvent *event) override
+        {
+            if (watched == menu && event->type() == QEvent::ActionRemoved && menu->actions().isEmpty()) {
+                sawEmpty = true;
+            }
+            return false;
+        }
+    } neverEmpty;
+    neverEmpty.menu = fileAction->menu();
+    fileAction->menu()->installEventFilter(&neverEmpty);
+
+    QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
+    fakeMenu.replaceSubmenuItems = true;
     auto changed = QDBusMessage::createSignal(QString::fromLatin1(menuPath),
         QString::fromLatin1(menuInterface), QStringLiteral("LayoutUpdated"));
     changed.setArguments({QVariant::fromValue(2u), 1});
     QVERIFY(connection.send(changed));
+    QTRY_COMPARE_WITH_TIMEOUT(fileAction->menu()->actions().size(), 2, 5000);
+    QVERIFY(!neverEmpty.sawEmpty);
+    QCOMPARE(resetSpy.count(), 0);
+    QTRY_VERIFY_WITH_TIMEOUT(model.m_currentSearchActions.isEmpty(), 5000);
+    fileAction->menu()->removeEventFilter(&neverEmpty);
+
+    searchBar->setText(QStringLiteral("Save"));
+    QCOMPARE(model.m_currentSearchActions.size(), 1);
+    QPointer<QAction> removedAction = fileAction->menu()->actions().constFirst();
+    fakeMenu.includeOpen = false;
+    changed.setArguments({QVariant::fromValue(3u), 1});
+    QVERIFY(connection.send(changed));
     QTRY_VERIFY_WITH_TIMEOUT(removedAction.isNull(), 5000);
     QTRY_VERIFY_WITH_TIMEOUT(model.m_currentSearchActions.isEmpty(), 5000);
+    QCOMPARE(resetSpy.count(), 0);
     QVERIFY(QMetaObject::invokeMethod(searchBar, "returnPressed"));
+
+    AppMenuApplet applet(nullptr, KPluginMetaData::fromJsonFile(QStringLiteral(METADATA_FILE)), {});
+    applet.setModel(&model);
+    QQuickWindow window;
+    QQuickItem context(window.contentItem());
+    context.setSize(QSizeF(80, 20));
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    // The exporter has not advertised any children. The same popup and input
+    // grab must survive an intermediate empty LayoutUpdated (#430) as well as
+    // the asynchronous first population (#424, #428).
+    QVERIFY(fileAction->menu()->isEmpty());
+    fakeMenu.includeOpen = false;
+    fakeMenu.holdFileAboutToShow = true;
+    fakeMenu.aboutToShowNeedUpdate = false;
+    const auto screen = window.screen()->availableGeometry();
+    context.setX(screen.width());
+    context.setY(screen.height());
+    applet.trigger(&context, 0);
+    QPointer<QMenu> popup = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+    QVERIFY(popup && popup->isVisible());
+    const QSize loadingSize = popup->size();
+    QTRY_COMPARE(fakeMenu.heldReply.type(), QDBusMessage::ReplyMessage);
+    const int layoutsBeforeEmptySignal = fakeMenu.getLayoutCalls;
+    changed.setArguments({QVariant::fromValue(3u), 1});
+    QVERIFY(connection.send(changed)); // Intermediate empty LayoutUpdated while AboutToShow is held (#430).
+    QTRY_VERIFY(fakeMenu.getLayoutCalls > layoutsBeforeEmptySignal);
+    QTest::qWait(20);
+    QVERIFY(popup && popup->isVisible());
+    QCOMPARE(applet.currentIndex(), 0);
+    QCOMPARE(popup->actions().size(), 1);
+    QVERIFY(!popup->actions().constFirst()->isEnabled());
+
+    fakeMenu.includeOpen = true;
+    changed.setArguments({QVariant::fromValue(4u), 1});
+    QVERIFY(connection.send(changed)); // Populated LayoutUpdated before AboutToShow returns.
+    QTRY_COMPARE(popup->actions().size(), 2);
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen")) {
+        QTRY_VERIFY(popup->width() > loadingSize.width() && popup->height() > loadingSize.height());
+        QVERIFY(screen.contains(popup->geometry()));
+    }
+    fakeMenu.holdFileAboutToShow = false;
+    QVERIFY(connection.send(fakeMenu.heldReply));
+    QCOMPARE(popup->actions().constFirst()->text(), QStringLiteral("&Save"));
+    QCOMPARE(applet.currentIndex(), 0);
+    QTRY_VERIFY(fakeMenu.hasEvent(1, QStringLiteral("opened")));
+    const auto requests = fakeMenu.aboutToShowIds;
+    for (int i = 0; i < 10; ++i) {
+        model.updateApplicationMenu(connection.baseService(), QString::fromLatin1(menuPath));
+    }
+    changed.setArguments({QVariant::fromValue(4u), 0});
+    for (int i = 0; i < 3; ++i) {
+        fakeMenu.aboutLabel = QStringLiteral("About %1").arg(i);
+        QVERIFY(connection.send(changed));
+        QTRY_COMPARE(model.index(1, 0).data(AppMenuModel::MenuRole).toString(), fakeMenu.aboutLabel);
+        QCOMPARE(applet.currentIndex(), 0);
+        QVERIFY(popup->isVisible());
+    }
+    QCOMPARE(fakeMenu.aboutToShowIds, requests);
+    QCOMPARE(resetSpy.count(), 0);
+    QSignalSpy changedSpy(&model, &QAbstractItemModel::dataChanged);
+    fileAction->setText(QStringLiteral("File renamed"));
+    QCOMPARE(changedSpy.count(), 1);
+    fakeMenu.aboutLabel = QStringLiteral("_About");
+    QPointer<QAction> save = popup->actions().constFirst();
+    for (int i = 0; i < 30; ++i) {
+        searchBar->setText(i % 2 ? QStringLiteral("Save") : QStringLiteral("Sav"));
+        QCOMPARE(model.m_currentSearchActions.size(), 1);
+    }
+
+    fakeMenu.includeFile = false;
+    changed.setArguments({QVariant::fromValue(4u), 0});
+    QVERIFY(connection.send(changed));
+    QTRY_COMPARE(plainLabel(model.index(0, 0).data(AppMenuModel::MenuRole).toString()), QStringLiteral("About"));
+    QTRY_VERIFY(save.isNull());
+    QVERIFY(model.m_currentSearchActions.isEmpty());
+    QVERIFY(popup);
+    QTRY_VERIFY(!popup->isVisible());
+    QCOMPARE(applet.currentIndex(), -1);
+
+    fakeMenu.includeFile = true;
+    fakeMenu.includeOpen = false;
+    QVERIFY(connection.send(changed));
+    QTRY_COMPARE(plainLabel(model.index(0, 0).data(AppMenuModel::MenuRole).toString()), QStringLiteral("File"));
+    QCoreApplication::sendPostedEvents(&model, QEvent::MetaCall);
+    applet.trigger(&context, 0);
+    QCOMPARE(applet.currentIndex(), 0);
+    QTRY_COMPARE(applet.currentIndex(), -1); // Truly empty reply.
+    QVERIFY(!popup->isVisible());
+    QTRY_VERIFY(fakeMenu.hasEvent(1, QStringLiteral("closed")));
+
+    // Intermediate empty LayoutUpdated followed by AboutToShow(needUpdate=true)
+    // populating the submenu must also keep the popup open (#430).
+    fakeMenu.heldReply = QDBusMessage();
+    fakeMenu.holdFileAboutToShow = true;
+    fakeMenu.aboutToShowNeedUpdate = true;
+    applet.trigger(&context, 0);
+    QVERIFY(popup && popup->isVisible());
+    QCOMPARE(applet.currentIndex(), 0);
+    QTRY_COMPARE(fakeMenu.heldReply.type(), QDBusMessage::ReplyMessage);
+    const int layoutsBeforeSecondEmpty = fakeMenu.getLayoutCalls;
+    changed.setArguments({QVariant::fromValue(5u), 1});
+    QVERIFY(connection.send(changed));
+    QTRY_VERIFY(fakeMenu.getLayoutCalls > layoutsBeforeSecondEmpty);
+    QTest::qWait(20);
+    QVERIFY(popup && popup->isVisible());
+    QCOMPARE(applet.currentIndex(), 0);
+    fakeMenu.includeOpen = true;
+    fakeMenu.holdFileAboutToShow = false;
+    fakeMenu.aboutToShowNeedUpdate = false;
+    QVERIFY(connection.send(fakeMenu.heldReply));
+    QTRY_COMPARE(popup->actions().size(), 2);
+    QVERIFY(popup->isVisible());
+    QCOMPARE(applet.currentIndex(), 0);
+    popup->hide();
+    QCOMPARE(applet.currentIndex(), -1);
+    fakeMenu.includeOpen = false;
+    changed.setArguments({QVariant::fromValue(6u), 1});
+    QVERIFY(connection.send(changed));
+    QTRY_VERIFY(model.index(0, 0).data(AppMenuModel::ActionRole).value<QAction *>()->menu()->isEmpty());
+
+    // Dismissing a pending open must not reopen it when the reply arrives.
+    fakeMenu.delayFileLayout = true;
+    fakeMenu.includeOpen = true;
+    applet.trigger(&context, 0);
+    QCOMPARE(applet.currentIndex(), 0);
+    popup->hide();
+    auto *restored = model.index(0, 0).data(AppMenuModel::ActionRole).value<QAction *>()->menu();
+    QTRY_COMPARE(restored->actions().size(), 2);
+    QCOMPARE(applet.currentIndex(), -1);
+    QVERIFY(!popup->isVisible());
+
+    applet.setView(AppMenuApplet::CompactView);
+    applet.trigger(&context, 0);
+    QTRY_VERIFY(fakeMenu.hasEvent(0, QStringLiteral("opened")));
+    QCOMPARE(applet.currentIndex(), 0);
+    model.m_menu->hide();
+    QTRY_VERIFY(fakeMenu.hasEvent(0, QStringLiteral("closed")));
+    QCOMPARE(applet.currentIndex(), -1);
 
     // A live exporter can remove the entire top-level menu and repopulate
     // it without changing the service, object path or focused window.
     fakeMenu.includeRoot = false;
-    changed.setArguments({QVariant::fromValue(3u), 0});
+    changed.setArguments({QVariant::fromValue(4u), 0});
     QVERIFY(connection.send(changed));
     QTRY_VERIFY_WITH_TIMEOUT(model.usingDesktopFallback(), 5000);
     QCOMPARE(model.rowCount(), 7);
 
     fakeMenu.includeRoot = true;
-    changed.setArguments({QVariant::fromValue(4u), 0});
+    changed.setArguments({QVariant::fromValue(5u), 0});
     QVERIFY(connection.send(changed));
     QTRY_VERIFY_WITH_TIMEOUT(!model.usingDesktopFallback(), 5000);
     QCOMPARE(model.rowCount(), 3);
@@ -238,8 +455,6 @@ void AppMenuModelTest::fallbackApplicationFallback()
     model.updateApplicationMenu(QString(), QString());
     QTRY_VERIFY_WITH_TIMEOUT(model.usingDesktopFallback(), 5000);
     QTRY_COMPARE_WITH_TIMEOUT(model.rowCount(), 7, 5000);
-
-    connection.unregisterObject(QString::fromLatin1(menuPath), QDBusConnection::UnregisterNode);
 }
 
 void AppMenuModelTest::destroyedSearchAction()

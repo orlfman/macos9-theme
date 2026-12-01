@@ -42,13 +42,14 @@ protected:
 private Q_SLOTS:
     void slotMenuAboutToShow();
     void slotMenuAboutToHide();
-    void slotAboutToShowDBusCallFinished(QDBusPendingCallWatcher *);
     void slotItemActivationRequested(int id, uint timestamp);
     void processPendingLayoutUpdates();
     void slotLayoutUpdated(uint revision, int parentId);
-    void slotGetLayoutFinished(QDBusPendingCallWatcher *);
 
 private:
+    void requestMenuUpdate(QMenu *menu, QAction *loading);
+    void slotAboutToShowDBusCallFinished(QDBusPendingCallWatcher *watcher, QAction *loading);
+    void slotGetLayoutFinished(QDBusPendingCallWatcher *watcher, QAction *loading);
     Q_DISABLE_COPY(DBusMenuImporter)
     DBusMenuImporterPrivate *const d;
     friend class DBusMenuImporterPrivate;

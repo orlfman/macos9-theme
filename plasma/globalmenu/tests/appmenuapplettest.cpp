@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Modified by the Platinum theme on 2026-11-30.
 #include "appmenuapplet.h"
 #include "appmenumodel.h"
 
@@ -15,6 +16,20 @@ class MenuModel final : public QAbstractListModel
 {
 public:
     QMenu root;
+    void emitReset()
+    {
+        beginResetModel();
+        endResetModel();
+    }
+    void removeRowAt(int row)
+    {
+        if (row < 0 || row >= root.actions().size()) {
+            return;
+        }
+        beginRemoveRows(QModelIndex(), row, row);
+        root.removeAction(root.actions().at(row));
+        endRemoveRows();
+    }
     int rowCount(const QModelIndex &parent = {}) const override
     {
         return parent.isValid() ? 0 : root.actions().size();
@@ -144,6 +159,145 @@ private Q_SLOTS:
         delete file;
         applet.setView(AppMenuApplet::CompactView);
         QCOMPARE(applet.currentIndex(), -1);
+    }
+
+    void externalActionMenusReopenAndIgnoreEmptyPopups()
+    {
+        MenuModel model;
+        // DBusMenuImporter creates external QActions owned by the root menu
+        // and binds submenus via QAction::setMenu() (#415).
+        auto *editAction = new QAction(QStringLiteral("&Edit"), &model.root);
+        auto *editMenu = new QMenu(&model.root);
+        QAction *undo = editMenu->addAction(QStringLiteral("Undo"));
+        QAction *copy = editMenu->addAction(QStringLiteral("Copy"));
+        editAction->setMenu(editMenu);
+        model.root.addAction(editAction);
+
+        auto *viewAction = new QAction(QStringLiteral("&View"), &model.root);
+        auto *viewMenu = new QMenu(&model.root);
+        QAction *refresh = viewMenu->addAction(QStringLiteral("Refresh"));
+        viewAction->setMenu(viewMenu);
+        model.root.addAction(viewAction);
+
+        auto *emptyAction = new QAction(QStringLiteral("&Empty"), &model.root);
+        auto *emptyMenu = new QMenu(&model.root);
+        emptyAction->setMenu(emptyMenu);
+        model.root.addAction(emptyAction);
+
+        QSignalSpy editShowSpy(editMenu, &QMenu::aboutToShow);
+        QSignalSpy editHideSpy(editMenu, &QMenu::aboutToHide);
+        QSignalSpy viewShowSpy(viewMenu, &QMenu::aboutToShow);
+
+        TestApplet applet;
+        applet.setModel(&model);
+        QQuickWindow window;
+        QQuickItem context(window.contentItem());
+        context.setSize(QSizeF(80, 20));
+
+        // Triggering an empty menu from closed must never stick currentIndex (#416).
+        applet.trigger(&context, 2);
+        QCOMPARE(applet.currentIndex(), -1);
+        QCOMPARE(emptyAction->menu(), emptyMenu);
+
+        // Multiple open/close cycles on the same external-QAction menu (#415).
+        for (int cycle = 0; cycle < 3; ++cycle) {
+            applet.trigger(&context, 0);
+            QCOMPARE(applet.currentIndex(), 0);
+            auto *popup = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            QVERIFY(popup);
+            QVERIFY(popup->isVisible());
+            QCOMPARE(popup->actions(), QList<QAction *>({undo, copy}));
+
+            popup->hide();
+            QCOMPARE(applet.currentIndex(), -1);
+            QCOMPARE(editAction->menu(), editMenu);
+            QCOMPARE(editMenu->actions(), QList<QAction *>({undo, copy}));
+        }
+        QCOMPARE(editShowSpy.count(), 3);
+        QCOMPARE(editHideSpy.count(), 3);
+
+        // Hover/navigation from Edit (0) -> View (1) -> Empty (2) (#415, #416).
+        applet.trigger(&context, 0);
+        QCOMPARE(applet.currentIndex(), 0);
+        applet.navigate(&context, 1);
+        QCOMPARE(applet.currentIndex(), 1);
+        QCOMPARE(viewShowSpy.count(), 1);
+        QCOMPARE(editHideSpy.count(), 4);
+        QCOMPARE(editAction->menu(), editMenu);
+        QCOMPARE(editMenu->actions(), QList<QAction *>({undo, copy}));
+        auto *popup = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        QVERIFY(popup);
+        QCOMPARE(popup->actions(), QList<QAction *>({refresh}));
+
+        // Navigating onto an empty menu closes cleanly without phantom-open lockup.
+        applet.navigate(&context, 2);
+        QCOMPARE(applet.currentIndex(), -1);
+        QCOMPARE(viewAction->menu(), viewMenu);
+        QCOMPARE(viewMenu->actions(), QList<QAction *>({refresh}));
+
+        // Re-opening Edit immediately afterwards still works.
+        applet.trigger(&context, 0);
+        QCOMPARE(applet.currentIndex(), 0);
+        popup = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        QVERIFY(popup);
+        popup->hide();
+        QCOMPARE(applet.currentIndex(), -1);
+    }
+
+    void nestedOpenKeepsNewHeading()
+    {
+        MenuModel model;
+        auto *file = model.root.addMenu(QStringLiteral("File"));
+        file->addAction(QStringLiteral("Open"));
+        auto *edit = model.root.addMenu(QStringLiteral("Edit"));
+        auto *copy = edit->addAction(QStringLiteral("Copy"));
+        TestApplet applet;
+        applet.setModel(&model);
+        QQuickWindow window;
+        QQuickItem context(window.contentItem());
+        QSignalSpy fileShows(file, &QMenu::aboutToShow);
+        connect(file, &QMenu::aboutToShow, &applet, [&] {
+            applet.trigger(&context, 0);
+            applet.trigger(&context, 1);
+        });
+        applet.trigger(&context, 0);
+        QCOMPARE(applet.currentIndex(), 1);
+        auto *popup = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        QVERIFY(popup && popup->isVisible());
+        QCOMPARE(fileShows.count(), 1);
+        QCOMPARE(popup->actions(), QList<QAction *>{copy});
+        popup->hide();
+        QCOMPARE(edit->actions(), QList<QAction *>{copy});
+    }
+
+    void modelResetAndRowRemovalClearPopupState()
+    {
+        MenuModel model;
+        auto *fileAction = new QAction(QStringLiteral("&File"), &model.root);
+        auto *fileMenu = new QMenu(&model.root);
+        QAction *open = fileMenu->addAction(QStringLiteral("Open"));
+        fileAction->setMenu(fileMenu);
+        model.root.addAction(fileAction);
+
+        TestApplet applet;
+        applet.setModel(&model);
+        QQuickWindow window;
+        QQuickItem context(window.contentItem());
+        context.setSize(QSizeF(80, 20));
+
+        applet.trigger(&context, 0);
+        QCOMPARE(applet.currentIndex(), 0);
+        model.emitReset();
+        QCOMPARE(applet.currentIndex(), -1);
+        QCOMPARE(fileAction->menu(), fileMenu);
+        QCOMPARE(fileMenu->actions(), QList<QAction *>({open}));
+
+        applet.trigger(&context, 0);
+        QCOMPARE(applet.currentIndex(), 0);
+        model.removeRowAt(0);
+        QCOMPARE(applet.currentIndex(), -1);
+        QCOMPARE(fileAction->menu(), fileMenu);
+        QCOMPARE(fileMenu->actions(), QList<QAction *>({open}));
     }
 };
 QTEST_MAIN(AppMenuAppletTest)

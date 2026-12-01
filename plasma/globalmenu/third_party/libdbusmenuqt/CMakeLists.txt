@@ -33,6 +33,7 @@ target_include_directories(dbusmenuqt PUBLIC
 )
 
 target_link_libraries(dbusmenuqt PUBLIC
+    KF6::I18n
     Qt::DBus
     Qt::Widgets
 )

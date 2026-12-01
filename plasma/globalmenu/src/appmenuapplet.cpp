@@ -4,6 +4,8 @@
     SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
+// Modified by the Platinum theme on 2026-11-30.
+
 #include "appmenuapplet.h"
 #include "appmenumodel.h"
 
@@ -17,11 +19,19 @@
 #include <QQuickWindow>
 #include <QScreen>
 #include <QTimer>
+#include <algorithm>
 
 int AppMenuApplet::s_refs = 0;
 
 namespace
 {
+QPoint boundedMenuPosition(QPoint position, const QSize &size, const QRect &screen)
+{
+    const int maxX = screen.x() + std::max(0, screen.width() - size.width());
+    const int maxY = screen.y() + std::max(0, screen.height() - size.height());
+    return {qBound(screen.x(), position.x(), maxX), qBound(screen.y(), position.y(), maxY)};
+}
+
 QString viewService()
 {
     return QStringLiteral("org.kde.kappmenuview");
@@ -55,7 +65,11 @@ AppMenuApplet::AppMenuApplet(QObject *parent, const KPluginMetaData &data, const
 
 AppMenuApplet::~AppMenuApplet()
 {
+    if (m_model) {
+        disconnect(m_model, nullptr, this, nullptr);
+    }
     if (m_currentMenu) {
+        m_currentMenu->removeEventFilter(this);
         disconnect(m_currentMenu, nullptr, this, nullptr);
         m_currentMenu->hide();
     }
@@ -74,11 +88,16 @@ QAbstractItemModel *AppMenuApplet::model() const
 void AppMenuApplet::setModel(QAbstractItemModel *model)
 {
     if (m_model != model) {
-        if (m_currentMenu) {
-            m_currentMenu->hide();
+        if (m_model) {
+            disconnect(m_model, nullptr, this, nullptr);
         }
-        restoreSourceMenu();
+        closeCurrentMenu();
         m_model = model;
+        if (m_model) {
+            connect(m_model, &QAbstractItemModel::modelAboutToBeReset, this, &AppMenuApplet::closeCurrentMenu);
+            connect(m_model, &QAbstractItemModel::rowsAboutToBeRemoved, this, &AppMenuApplet::closeCurrentMenu);
+            connect(m_model, &QObject::destroyed, this, &AppMenuApplet::closeCurrentMenu);
+        }
         Q_EMIT modelChanged();
     }
 }
@@ -98,7 +117,6 @@ void AppMenuApplet::setView(int type)
         }
         restoreSourceMenu();
         m_currentMenu = nullptr;
-        m_sourceMenu = nullptr;
         m_popupMenu.reset();
         setCurrentIndex(-1);
         m_viewType = type;
@@ -132,26 +150,29 @@ void AppMenuApplet::setButtonGrid(QQuickItem *buttonGrid)
     }
 }
 
-QMenu *AppMenuApplet::createMenu(int idx) const
+QAction *AppMenuApplet::actionAt(int idx) const
 {
-    QMenu *menu = nullptr;
     if (!m_model || idx < 0 || idx >= m_model->rowCount()) {
         return nullptr;
     }
 
     if (view() == CompactView) {
-        if (auto *menuAction = m_model->data(QModelIndex(), AppMenuModel::ActionRole).value<QAction *>()) {
-            menu = menuAction->menu();
-        }
-    } else if (view() == FullView) {
+        return m_model->data(QModelIndex(), AppMenuModel::ActionRole).value<QAction *>();
+    }
+    if (view() == FullView) {
         const QModelIndex index = m_model->index(idx, 0);
         if (auto *action = m_model->data(index, AppMenuModel::ActionRole).value<QAction *>();
             action && action->isEnabled() && action->isVisible()) {
-            menu = action->menu();
+            return action;
         }
     }
+    return nullptr;
+}
 
-    return menu;
+QMenu *AppMenuApplet::createMenu(int idx) const
+{
+    QAction *action = actionAt(idx);
+    return action ? action->menu() : nullptr;
 }
 
 void AppMenuApplet::onMenuAboutToHide()
@@ -162,18 +183,36 @@ void AppMenuApplet::onMenuAboutToHide()
 
 void AppMenuApplet::restoreSourceMenu()
 {
-    if (!m_popupMenu || m_currentMenu != m_popupMenu.get()) {
+    QPointer<QMenu> source = m_sourceMenu;
+    QPointer<QAction> heading = m_sourceAction;
+    m_sourceMenu = nullptr;
+    m_sourceAction = nullptr;
+    if (!m_popupMenu) {
         return;
     }
-    for (QAction *action : m_popupMenu->actions()) {
+
+    const auto actions = m_popupMenu->actions();
+    for (QAction *action : actions) {
         m_popupMenu->removeAction(action);
-        if (m_sourceMenu) {
-            m_sourceMenu->addAction(action);
+        if (source) {
+            source->addAction(action);
         }
     }
-    if (m_sourceMenu) {
-        m_sourceMenu->menuAction()->setMenu(m_sourceMenu);
+    if (heading && source) {
+        heading->setMenu(source);
     }
+    if (source) {
+        Q_EMIT source->aboutToHide();
+    }
+}
+
+void AppMenuApplet::closeCurrentMenu()
+{
+    if (m_currentMenu) {
+        m_currentMenu->hide();
+    }
+    restoreSourceMenu();
+    setCurrentIndex(-1);
 }
 
 void AppMenuApplet::navigate(QQuickItem *ctx, int idx)
@@ -209,43 +248,74 @@ void AppMenuApplet::trigger(QQuickItem *ctx, int idx)
         return;
     }
     if (m_currentIndex == idx) {
-        return;
+        if (m_currentMenu && m_currentMenu->isVisible()) {
+            return;
+        }
+        restoreSourceMenu();
+        setCurrentIndex(-1);
     }
 
     if (!ctx || !ctx->window() || !ctx->window()->screen()) {
         return;
     }
 
-    QMenu *actionMenu = createMenu(idx);
+    QPointer<QAction> topAction = actionAt(idx);
+    QPointer<QMenu> actionMenu = topAction ? topAction->menu() : nullptr;
     if (actionMenu) {
-        auto ungrabMouseHack = [ctx]() {
-            if (ctx && ctx->window() && ctx->window()->mouseGrabberItem()) {
-                ctx->window()->mouseGrabberItem()->ungrabMouse();
-            }
-        };
+        if (view() == FullView && actionMenu == m_popupMenu.get()) {
+            restoreSourceMenu();
+            setCurrentIndex(-1);
+            return;
+        }
 
         if (view() == FullView) {
+            if (m_sourceMenu == actionMenu && m_sourceAction == topAction) {
+                return; // This heading is already handling aboutToShow.
+            }
             if (!m_popupMenu) {
                 m_popupMenu = std::make_unique<QMenu>();
-                m_currentMenu = m_popupMenu.get();
-                connect(m_currentMenu, &QMenu::aboutToHide, this, &AppMenuApplet::onMenuAboutToHide, Qt::UniqueConnection);
+                connect(m_popupMenu.get(), &QMenu::aboutToHide, this, &AppMenuApplet::onMenuAboutToHide, Qt::UniqueConnection);
             }
+            m_currentMenu = m_popupMenu.get();
             restoreSourceMenu();
+
             m_sourceMenu = actionMenu;
-            auto menuAction = m_sourceMenu->menuAction();
-            for (QAction *action : m_sourceMenu->actions()) {
+            m_sourceAction = topAction;
+            Q_EMIT actionMenu->aboutToShow();
+            if (m_sourceMenu != actionMenu) {
+                return; // Another trigger took over during aboutToShow.
+            }
+            if (!topAction || !actionMenu || !topAction->isEnabled() || !topAction->isVisible()) {
+                closeCurrentMenu();
+                return;
+            }
+            if (actionMenu->isEmpty()) {
+                closeCurrentMenu();
+                return;
+            }
+
+            const auto sourceActions = m_sourceMenu->actions();
+            for (QAction *action : sourceActions) {
                 m_sourceMenu->removeAction(action);
                 m_currentMenu->addAction(action);
             }
-            menuAction->setMenu(m_currentMenu);
+            topAction->setMenu(m_currentMenu);
         } else {
+            if (actionMenu->isEmpty()) {
+                closeCurrentMenu();
+                return;
+            }
             m_currentMenu = actionMenu;
-            m_sourceMenu = actionMenu;
         }
 
-        QTimer::singleShot(0, ctx, ungrabMouseHack);
+        QPointer<QQuickItem> guardedCtx = ctx;
+        QTimer::singleShot(0, ctx, [guardedCtx]() {
+            if (guardedCtx && guardedCtx->window() && guardedCtx->window()->mouseGrabberItem()) {
+                guardedCtx->window()->mouseGrabberItem()->ungrabMouse();
+            }
+        });
 
-        const auto &geo = ctx->window()->screen()->availableVirtualGeometry();
+        const auto &geo = ctx->window()->screen()->availableGeometry();
         QPoint pos = ctx->window()->mapToGlobal(ctx->mapToScene(QPointF()).toPoint());
 
         const Qt::Edges edges = edgeFromLocation(location());
@@ -256,8 +326,7 @@ void AppMenuApplet::trigger(QQuickItem *ctx, int idx)
         }
 
         m_currentMenu->adjustSize();
-        pos = QPoint(qBound(geo.x(), pos.x(), geo.x() + geo.width() - m_currentMenu->width()),
-                     qBound(geo.y(), pos.y(), geo.y() + geo.height() - m_currentMenu->height()));
+        pos = boundedMenuPosition(pos, m_currentMenu->size(), geo);
 
         if (view() == FullView) {
             if (m_currentMenu->isVisible()) {
@@ -265,23 +334,27 @@ void AppMenuApplet::trigger(QQuickItem *ctx, int idx)
             } else {
                 m_currentMenu->installEventFilter(this);
                 m_currentMenu->winId();
-                m_currentMenu->windowHandle()->setTransientParent(ctx->window());
+                if (m_currentMenu->windowHandle()) {
+                    m_currentMenu->windowHandle()->setTransientParent(ctx->window());
+                }
                 m_currentMenu->popup(pos);
             }
         } else if (view() == CompactView) {
-            if (m_currentMenu->isEmpty()) {
-                return;
-            }
-            m_currentMenu->popup(pos);
             connect(actionMenu, &QMenu::aboutToHide, this, &AppMenuApplet::onMenuAboutToHide, Qt::UniqueConnection);
+            m_currentMenu->popup(pos);
+        }
+
+        if (!m_currentMenu || !m_currentMenu->isVisible()) {
+            restoreSourceMenu();
+            setCurrentIndex(-1);
+            return;
         }
 
         setCurrentIndex(idx);
     } else {
-        if (auto *action = m_model->index(idx, 0).data(AppMenuModel::ActionRole).value<QAction *>();
-            action && action->isEnabled() && action->isVisible()) {
-            Q_ASSERT(!action->menu());
-            action->trigger();
+        if (topAction && topAction->isEnabled() && topAction->isVisible()) {
+            Q_ASSERT(!topAction->menu());
+            topAction->trigger();
         }
     }
 }
@@ -290,6 +363,22 @@ bool AppMenuApplet::eventFilter(QObject *watched, QEvent *event)
 {
     auto *menu = qobject_cast<QMenu *>(watched);
     if (!menu) {
+        return false;
+    }
+
+    if (menu == m_currentMenu && event->type() == QEvent::Resize && menu->isVisible()) {
+        const auto *window = menu->windowHandle();
+        const QScreen *screen = window && window->transientParent() ? window->transientParent()->screen() : menu->screen();
+        if (screen) {
+            const QPoint pos = boundedMenuPosition(menu->pos(), menu->size(), screen->availableGeometry());
+            if (pos != menu->pos()) {
+                menu->move(pos);
+            }
+        }
+    }
+
+    if (menu == m_currentMenu && event->type() == QEvent::Hide) {
+        onMenuAboutToHide();
         return false;
     }
 
@@ -303,6 +392,9 @@ bool AppMenuApplet::eventFilter(QObject *watched, QEvent *event)
                 return false;
             }
             const int count = m_model ? m_model->rowCount() : 0;
+            if (count <= 0 || m_currentIndex < 0) {
+                return false;
+            }
             const int step = e->key() == forwardKey ? 1 : -1;
             for (int distance = 1; distance <= count; ++distance) {
                 const int desiredIndex = (m_currentIndex + step * distance + count) % count;

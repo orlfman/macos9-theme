@@ -5,7 +5,7 @@
 
     SPDX-License-Identifier: GPL-2.0-or-later
 */
-// Modified by the Platinum theme on 2026-11-26.
+// Modified by the Platinum theme on 2026-11-30.
 pragma ComponentBehavior: Bound
 
 import QtQuick
@@ -120,7 +120,7 @@ PlasmoidItem {
                 text: activeMenu
                 Kirigami.MnemonicData.active: altState.pressed
 
-                down: Plasmoid.currentIndex === index
+                down: index >= 0 && Plasmoid.currentIndex === index
                 visible: text !== "" && (activeActions?.visible ?? false)
                 enabled: activeActions?.enabled ?? false
 

@@ -26,16 +26,19 @@ set_tests_properties(desktopfallback_test PROPERTIES
 
 add_executable(appmenumodel_test
     appmenumodeltest.cpp
+    ${CMAKE_SOURCE_DIR}/src/appmenuapplet.cpp
     ${CMAKE_SOURCE_DIR}/src/appmenumodel.cpp
     ${CMAKE_SOURCE_DIR}/src/desktopfallback.cpp
 )
 
+target_compile_definitions(appmenumodel_test PRIVATE METADATA_FILE="${CMAKE_SOURCE_DIR}/src/metadata.json")
 target_compile_features(appmenumodel_test PRIVATE cxx_std_20)
 target_include_directories(appmenumodel_test PRIVATE
     ${CMAKE_SOURCE_DIR}/src
     ${CMAKE_SOURCE_DIR}/third_party/libdbusmenuqt
 )
 target_link_libraries(appmenumodel_test PRIVATE
+    Qt::Quick
     Qt::Core
     Qt::DBus
     Qt::Gui

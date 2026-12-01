@@ -20,6 +20,7 @@
 #include <Plasma/Containment>
 
 class DesktopFallback;
+class QLineEdit;
 class QMenu;
 class QModelIndex;
 class QDBusServiceWatcher;
@@ -65,6 +66,9 @@ public:
 
     bool usingDesktopFallback() const;
 
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
 Q_SIGNALS:
     void requestActivateIndex(int index);
     void bringToFocus(int index);
@@ -84,7 +88,8 @@ private:
     friend class AppMenuModelTest;
     void initializeSearch();
     void showDesktopFallback();
-    void connectApplicationActions();
+    void updateApplicationActions();
+    void applicationActionChanged();
     void removeSearchActionsFromMenu();
     void insertSearchActionsIntoMenu(const QString &filter = QString());
     void updateFallbackWindowActions();
@@ -99,7 +104,9 @@ private:
 
     std::unique_ptr<DesktopFallback> m_desktopFallback;
     std::unique_ptr<QMenu> m_searchMenu;
+    QPointer<QLineEdit> m_searchBar;
     QPointer<QMenu> m_menu;
+    QList<QPointer<QAction>> m_applicationActions;
     QPointer<QAction> m_searchAction;
     QList<QPointer<QAction>> m_currentSearchActions;
 

@@ -285,3 +285,6 @@ msgstr "Apparence"
 msgctxt "@info:usagetip"
 msgid "Open a menu"
 msgstr "Ouvrir un menu"
+
+msgid "Loading…"
+msgstr "Chargement…"
