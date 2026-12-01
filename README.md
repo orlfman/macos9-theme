@@ -36,15 +36,15 @@ desktop.
 ## What you need
 
 - KDE Plasma 6.8
-- Build tools for the application style, window decoration, and Platinum
-  Global Menu. These plugins are compiled on your machine.
+- Build tools for the application style, window decoration, Platinum Global
+  Menu, and About This Computer. The installer builds them on your machine.
 
 I built and tested this on Arch (CachyOS), so these are Arch package names. It
 should work on other distros if you can find the equivalents, but I haven't
 tried it.
 
 ```bash
-sudo pacman -S --needed base-devel git python cmake ninja gettext extra-cmake-modules libplasma plasma-workspace ki18n kwindowsystem qt6-base qt6-declarative kcoreaddons kdecoration kconfig util-linux libxml2 librsvg gtk-update-icon-cache python-gobject gtk3 kimageformats
+sudo pacman -S --needed base-devel git python cmake ninja gettext extra-cmake-modules libplasma plasma-workspace ki18n kwindowsystem qt6-base qt6-declarative kcoreaddons kdecoration kconfig kiconthemes util-linux libxml2 librsvg gtk-update-icon-cache python-gobject gtk3 kimageformats
 ```
 
 `kimageformats` is what lets Plasma open the wallpapers (they're JPEG XL).
@@ -79,8 +79,11 @@ Everything goes into your home folder. No sudo, nothing touched in `/usr`.
    ./install.sh
    ```
 
-   This builds the plugins and puts all the theme files in place. It doesn't
-   change how your desktop looks yet.
+   This builds the plugins and installs the theme files and About This Computer.
+   Open it from **Applications → System → About This Computer**. With Platinum's
+   Applications Menu running, the installer also puts it first among application
+   favorites. KDE shares the pin across its launchers. The first position is set
+   on the top-panel Applications Menu.
 
 3. **Log out and back in.** The login script lets Plasma and Qt find the
    new global menu, window decoration, and application style.

@@ -130,6 +130,8 @@ icon_prefs=$here/scripts/icon_prefs.py
 # has its own folder so the login script can leave it out after a Plasma
 # upgrade it wasn't built for (KWin then falls back to Breeze).
 libdir=$home/.local/lib/macos9-theme
+about_binary=$libdir/platinum-about
+about_launcher=$data/applications/platinum.about.desktop
 plugins=$libdir/style
 deco_plugins=$libdir/decoration
 global_menu_plugins=$libdir/global-menu
@@ -201,6 +203,8 @@ targets=(
     "file	$global_menu_helper"
     "file	$global_menu_stamp"
     "file	$global_menu_catalog"
+    "file	$about_binary"
+    "file	$about_launcher"
     "file	$env_script"
     "file	$data/color-schemes/$scheme_name.colors"
     "file	$terminal_scheme_path"

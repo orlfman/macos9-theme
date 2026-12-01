@@ -26,7 +26,9 @@
 #   (default)  install or update all theme files. If Platinum is already the
 #              active global theme, also selects WhiteSur-lavender-light icons once
 #              for KDE and GTK without touching panels, wallpaper, cursors, or
-#              other settings; otherwise leaves your active settings alone.
+#              other theme settings, and (with a single top-panel Applications
+#              Menu) puts About This Computer first in its application favorites
+#              if not already pinned.
 #   --apply    switch to Platinum, setting up its panels, wallpaper, cursors,
 #              icons and title bar buttons. If Platinum is already active,
 #              upgrade an eligible global menu without resetting the panels.
@@ -82,6 +84,8 @@ source "$here/scripts/common.sh"
 source "$here/scripts/global-menu.sh"
 # shellcheck source=scripts/apple-menu-icon.sh
 source "$here/scripts/apple-menu-icon.sh"
+# shellcheck source=scripts/about-favorite.sh
+source "$here/scripts/about-favorite.sh"
 dry_run=$dry
 if ((apple_icon && !apply)); then
     usage >&2
@@ -141,6 +145,17 @@ if [[ -z ${M9_PREBUILT:-} ]]; then
         die "couldn't configure Platinum Global Menu. Check the CMake development files (Arch packages: extra-cmake-modules, libplasma, plasma-workspace, ki18n, kwindowsystem, kconfig, qt6-base and qt6-declarative); nothing was changed"
     fi
 fi
+
+about_source=$here/apps/about-this-computer
+if [[ -z ${M9_PREBUILT:-} ]]; then
+    if ! cmake -S "$about_source" -B "$build/about" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+            > "$build/about-configure.log" 2>&1; then
+        cat "$build/about-configure.log" >&2
+        die "couldn't configure About This Computer. Check the CMake development files (Arch packages: kconfig, kcoreaddons, kiconthemes, kwindowsystem and qt6-base); nothing was changed"
+    fi
+fi
+[[ -s $about_source/platinum.about.desktop.in ]] ||
+    die "the About This Computer desktop entry is missing; nothing was changed"
 
 # Verify the exact reviewed archive before touching the installation, even
 # on a dry run. This covers every cursor image and alias.
@@ -286,7 +301,7 @@ fi
 # Build the plugins and WhiteSur Lavender icons in a temporary folder before
 # installing anything.
 if ((dry_run)); then
-    plan "build the application style, window decoration and Platinum Global Menu"
+    plan "build the application style, window decoration, Platinum Global Menu and About This Computer"
     if ((use_prebuilt_icons)); then
         plan "stage prebuilt WhiteSur Lavender icon themes"
     else
@@ -330,6 +345,30 @@ else
             cat "$build/global-menu-build.log" >&2
             die "building Platinum Global Menu failed; nothing was installed"
         fi
+    fi
+    if [[ -n ${M9_PREBUILT:-} ]]; then
+        about_artifact=$M9_PREBUILT/about/about-this-computer
+    else
+        if ! cmake --build "$build/about" > "$build/about-build.log" 2>&1; then
+            cat "$build/about-build.log" >&2
+            die "building About This Computer failed; nothing was installed"
+        fi
+        about_artifact=$build/about/about-this-computer
+    fi
+    [[ -s $about_artifact && -x $about_artifact ]] ||
+        die "the About This Computer executable is missing; nothing was installed"
+    # Encode the executable as a single argument in the desktop entry.
+    if ! python3 -I - "$about_source/platinum.about.desktop.in" "$about_binary" > "$build/platinum.about.desktop" <<'PYEND'
+from pathlib import Path
+import sys
+
+template, executable = sys.argv[1:]
+quoted = ''.join('\\' + c if c in '\\"$`' else c for c in executable)
+value = '"' + quoted.replace('\\', '\\\\').replace('%', '%%') + '"'
+print(Path(template).read_text().replace('@EXEC@', value), end='')
+PYEND
+    then
+        die "couldn't stage the About This Computer desktop entry; nothing was installed"
     fi
     menu_binary=$build/global-menu/plugins/plasma/applets/platinum.globalmenu.so
     menu_catalog=$build/global-menu/plasma_applet_platinum.globalmenu.mo
@@ -499,6 +538,9 @@ place_file "$here/scripts/global_menu_layout.py" "$global_menu_helper" 644
 place_file "$build/global-menu/runtime.json" "$global_menu_stamp" 644
 place_file "$build/global-menu/plasma_applet_platinum.globalmenu.mo" "$global_menu_catalog" 644
 say "Installed Platinum Global Menu into $global_menu_plugins"
+place_file "${about_artifact:-}" "$about_binary" 755
+place_file "$build/platinum.about.desktop" "$about_launcher" 644
+say "Installed About This Computer in the Applications menu under System"
 place_file "$build/env.sh" "$env_script" 644
 say "Installed the login script $env_script"
 if [[ -n $kde_quick_version ]]; then
@@ -771,6 +813,10 @@ if ((sound_theme)); then
         notify_sound_theme
         say "Selected Big Sur system sounds"
     fi
+fi
+
+if ((apply)) || [[ $active == "$lnf_id" ]]; then
+    pin_about_favorite || warn "couldn't put About This Computer first in Favorites; run install.sh again after Plasma and Activities are ready"
 fi
 
 if ((dry_run)); then

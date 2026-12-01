@@ -38,6 +38,9 @@ EOF
     "$project/decoration/build.sh" "$root/prebuilt/decoration" > /dev/null
     "$project/style/quick/build.sh" "$root/prebuilt/quick" > /dev/null
     "$project/plasma/build-global-menu.sh" "$root/prebuilt/global-menu" > /dev/null
+    cmake -S "$project/apps/about-this-computer" -B "$root/about-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF > /dev/null
+    cmake --build "$root/about-build" > /dev/null
+    install -Dm755 "$root/about-build/about-this-computer" "$root/prebuilt/about/about-this-computer"
     "$project/icons/build-whitesur-lavender.sh" "${M9_WHITESUR_UPSTREAM:-$(dirname "$project")/WhiteSur-icon-theme}" "$root/prebuilt/icons" > /dev/null
     rm -f "$root/prebuilt/icons"/WhiteSur-lavender{,-light}/.macos9-whitesur-lavender-build
     if ((appearance)); then
@@ -258,6 +261,25 @@ check "--apply puts the Platinum Trash at the dock's end" \
     bash -c "[[ '$applied_widgets' == *'bottom=org.kde.plasma.icontasks,platinum.trash'* && '$applied_widgets' != *'org.kde.plasma.trash'* ]]"
 check "--apply switches both screens to image wallpaper" same \
     "0:org.kde.image: 1:org.kde.image:" "$(desktop_backgrounds)"
+about_favorite_order() {
+    local kicker_id
+    kicker_id=$(shell_js 'panels().forEach(function (p) {
+        if (p.location === "top") p.widgets("org.kde.plasma.kicker").forEach(function (w) { print(w.id); });
+    });') || return 1
+    [[ $kicker_id =~ ^[0-9]+$ ]] || return 1
+    kreadconfig6 --file kactivitymanagerd-statsrc \
+        --group "Favorites-org.kde.plasma.kicker.favorites.instance-$kicker_id-global" --key ordering
+}
+about_pin_exists() {
+    dbus-send --session --print-reply --dest=org.kde.ActivityManager /ActivityManager/Resources/Linking \
+        org.kde.ActivityManager.ResourcesLinking.IsResourceLinkedToActivity \
+        string:org.kde.plasma.favorites.applications string:applications:platinum.about.desktop string::global |
+        grep -q "boolean $1"
+}
+about_order=$(about_favorite_order || true)
+check "--apply puts About This Computer first among application favorites" same \
+    applications:platinum.about.desktop "${about_order%%,*}"
+check "--apply links About This Computer through Plasma Activities" about_pin_exists true
 # Compare the wallpaper that was actually rendered on both screens with
 # the installed image, cropped the same way Plasma's image plugin crops it.
 cat > "$root/wallpaper.qml" << 'QML'
@@ -385,6 +407,7 @@ done
 check "the test launcher sourced the login hook before uninstall" test -e "$root/launcher-ready"
 old_pid=$(shell_pid)
 check "uninstall exits 0" bash -c "'$project/uninstall.sh' > '$root/uninstall.log' 2>&1"
+check "uninstall removes the About This Computer favorite it added" about_pin_exists false
 check "uninstall put the config files back" grep -q "Put back your config files" "$root/uninstall.log"
 check "uninstall stopped the shell (its process is gone)" bash -c "[[ -n '$old_pid' ]] && ! kill -0 '$old_pid' 2> /dev/null"
 check "Plasma's shell runs again" wait_bus org.kde.plasmashell 30

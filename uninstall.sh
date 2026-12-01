@@ -48,6 +48,8 @@ source "$here/scripts/common.sh"
 source "$here/scripts/global-menu.sh"
 # shellcheck source=scripts/apple-menu-icon.sh
 source "$here/scripts/apple-menu-icon.sh"
+# shellcheck source=scripts/about-favorite.sh
+source "$here/scripts/about-favorite.sh"
 dry_run=$dry
 targets+=("dir"$'\t'"$sound_theme_dir")
 
@@ -85,13 +87,25 @@ if [[ $menu_layout_mode == in-place && -f $apple_icon_marker && ! -L $apple_icon
         die "couldn't restore the Apple-menu stand-in's previous icon. Start Plasma and run uninstall.sh again"
 fi
 
+about_favorite_pending=0
+if ! unpin_about_favorite; then
+    about_favorite_fallback="couldn't remove the About This Computer favorite; rerun uninstall.sh from your Plasma session"
+    warn "${about_favorite_error:-$about_favorite_fallback}"
+    about_favorite_pending=1
+fi
+
 if [[ ! -d $backup && ${#manifest_entries[@]} -eq 0 ]]; then
+    ((about_favorite_pending)) && exit 1
     ((shell_failed)) && exit 1
-    ((shell_resumed)) || note "Nothing to remove: there's no install record in $state."
+    if ((!shell_resumed && !about_favorite_removed && !(dry_run && about_favorite_planned))); then
+        note "Nothing to remove: there's no install record in $state."
+    fi
     if ((!dry_run)); then
         # What an earlier run stopped just before removing.
         rm -f "$state/lock" "$icon_adoption" "$restore_decision_file" "$uninstall_marker" "$gtk_later_file" "$menu_layout_mode_file" "$apple_icon_marker"
         rmdir "$state" 2> /dev/null || true
+    elif ((about_favorite_planned)); then
+        note "Dry run done."
     fi
     exit 0
 fi
@@ -944,11 +958,12 @@ if ((!dry_run)); then
 else
     plan "remove the install record $manifest"
 fi
-say "Removed the Platinum style (widgets and Qt Quick), decoration, color scheme, Plasma style, global theme, global menu, wallpapers, cursors, icons, GTK 3 and GTK 4 theme, terminal palette, Kate color theme and login script"
+say "Removed the Platinum style (widgets and Qt Quick), decoration, color scheme, Plasma style, global theme, global menu, About This Computer, wallpapers, cursors, icons, GTK 3 and GTK 4 theme, terminal palette, Kate color theme and login script"
 if ((shell_failed)); then
     warn "$shell_failed_message"
     exit 1
 fi
+((about_favorite_pending)) && exit 1
 
 if ((restored)); then
     note "Log out and back in once to finish (the window decoration, the login script and GTK apps)."

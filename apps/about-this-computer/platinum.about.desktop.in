@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=About This Computer
+Comment=View system information and memory usage
+Exec=@EXEC@
+Icon=computer
+Categories=System;

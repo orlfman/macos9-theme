@@ -25,8 +25,8 @@ M9_DECORATION=platinum QSTYLE=Platinum dev/app-test.sh about-this-computer \
   "$PWD/dev/build/about-this-computer/about-this-computer" platinum
 ```
 
-The executable name in this command is provisional. Installation, removal,
-and the Kicker entry follow the choice of executable and desktop-file names.
+The standalone build produces `about-this-computer`. Installation gives the copy
+its permanent name, `platinum-about`.
 
 ## Goal
 
@@ -148,18 +148,25 @@ breakdown in a tooltip. None: `Off`. (This machine has zram 62 GB plus a
 
 ## Install and integration
 
-- `install.sh` builds it with the other compiled parts, installs it
-  user-scope with the theme's other files and a `.desktop` entry in
-  `~/.local/share/applications`; `uninstall.sh` removes both.
-- `--apply` adds it as the first entry in the Apple-menu stand-in (Kicker).
-  That edits `plasma/layout.js` under the `plasma` claim.
-- The preflight and README follow from #318; nothing new beyond CMake.
+- `install.sh` builds it with the other compiled parts and installs it at
+  `~/.local/lib/macos9-theme/platinum-about`. It adds
+  `platinum.about.desktop` to `$XDG_DATA_HOME/applications`, which defaults to
+  `~/.local/share/applications`. `uninstall.sh` removes both.
+- KDE's stock Applications Menu shows the launcher under System. Its recent
+  sections are prepended to the list by Kicker. The user chose to keep the
+  stock widget on 2026-11-30.
+- `--apply` (and plain install when Platinum is already the active global
+  theme) puts it first among application favorites when the running shell has
+  one top-panel Kicker and it is not already pinned. Plasma Activities shares
+  pins across launchers. Kicker stores the row order for the current activity
+  and the global fallback. Updates preserve an independently pinned entry and
+  any later reordering by the user. Uninstall removes the global pin if the
+  installer added it and the running Plasma session owns those XDG directories.
+- Preflight configures the Qt 6 and KDE Frameworks dependencies, including KF6
+  Icon Themes.
 
-## Names for the user to pick (AGENTS.md)
-
-The window title "About This Computer" is OS 9's generic wording. The
-executable and desktop file id need the user's choice; the theme's other
-IDs suggest `platinum-about` / `platinum.about`.
+The user approved the installed executable `platinum-about` and launcher
+`platinum.about.desktop` on 2026-11-30.
 
 ## Order of work
 

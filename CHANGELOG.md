@@ -2,6 +2,69 @@
 
 Newest first. Format and rules: AGENTS.md "CHANGELOG entries".
 
+## 2026-11-30, Claude Code (Claude Opus 5.5) — full installer suites, fix test finding #405
+
+Ran both full suites after #404. `dev/test-install.sh`: 1091 passed, 2 failed, including 93/93 in the Favorites block. Both failures came from the corrupt-cursor test's partial project copy, which had no `apps/` (#405, test only). Added it in `dev/test-install.sh`, and that scenario now passes 6/6. The full headless suite wasn't rerun after this one-word test change. `dev/test-install-live.sh`: 89 passed, 1 failed (#333, only read-only systemctl calls logged). All changes are uncommitted. Next: the user's live desktop review, then committing when the user asks.
+
+## 2026-11-30, Codex (GPT-6) — verify Claude’s Favorites fix #404
+
+Verified Claude’s #404 fix with a real nested Plasma shell and Activity Manager in both activation-limit cases. All 93 focused Favorites checks passed. No new findings. The installer changes remain uncommitted.
+
+## 2026-11-30, Claude Code (Claude Opus 5.5) — fix Favorites finding #404
+
+Fixed #404 in `scripts/about-favorite.sh`: uninstall now gets Activity Manager's unique bus name before removing its record and sends the unlink there, so the bus can't hold the call while it starts the service. This also fixes the same loss with a 120 s start limit, where the error is `NoReply` instead of `TimedOut`. Updated the mock and added #404 checks in `dev/test-install.sh`. The extracted Favorites block passed 93/93. A race replay with the real `kactivitymanagerd` passed in three bus setups; sending the unlink to the public name failed in the two with a hanging service. Not run: the full `dev/test-install.sh` (the user's request, so Codex can audit first), `dev/test-install-live.sh`, the full race on dbus-broker, live desktop review. All changes are uncommitted, along with the earlier installer and Favorites work. Next: Codex audits #404, then the full headless and live suites and the user's live review before committing.
+
+## 2026-11-30, Codex (GPT-6) — verify Claude’s Favorites fix #403
+
+Reviewed Claude’s #403 fix. All 92 Favorites checks passed, and a real nested Plasma `ServiceUnknown` race kept the marker and removed the pin on retry. Recorded #404 for the corresponding dbus-daemon activation-timeout path, which still discards the marker before a successful retry can remove the pin. The implementation remains under review and the changes are uncommitted.
+
+## 2026-11-30, Claude Code (Claude Opus 5.5) — fix Favorites finding #403
+
+Fixed #403 in `scripts/about-favorite.sh`: if Activity Manager goes away between uninstall's status query and the unlink, and the error proves the unlink never ran, uninstall restores its record so a rerun removes the pin. Ambiguous errors (`NoReply`, timeouts, anything else) still leave no record. Added #403 checks to `dev/test-install.sh`. A race replay with the real `kactivitymanagerd` failed with the check disabled and passed with the fix. Full `dev/test-install.sh`: cancelled at the user's request, 137 passed and 0 failed up to the libadwaita import scenario. It never reached the Favorites block, so **the new #403 checks haven't been run** (only `bash -n`). Not run: `dev/test-install-live.sh`, dbus-broker race, live desktop review. All changes are uncommitted, along with the earlier installer and Favorites work. Next: Codex audits #403 and runs the new checks, then the full headless and live suites and the user's live review before committing.
+
+## 2026-11-30, Codex (GPT-6) — verify Gemini’s Favorites fix #402
+
+Verified Gemini’s #402 fix with real Activity Manager shutdown and recovery in nested Plasma. All 44 Favorites fixture checks passed. The nested installer suite passed 89 assertions and reproduced #333. Recorded #403 for loss of the retry record when D-Bus rejects unlink after the service exits between requests. The implementation remains under review and the changes are uncommitted.
+
+## 2026-11-30, Antigravity (Gemini 4 Neon) — fix Favorites finding #402
+
+Fixed #402 in `scripts/about-favorite.sh` and added regression checks in `dev/test-install.sh`: `unpin_about_favorite` now checks `IsResourceLinkedToActivity` before deleting `$about_favorite_marker` so an unavailable `org.kde.ActivityManager` leaves the retry marker intact, and an already-unlinked favorite cleanly retires the stale marker without unlinking (preserving `#401`). Verified with an isolated real-D-Bus ActivityManager-down + `kactivitymanagerd` retry check and 44/44 in the `dev/test-install.sh` Favorites block.
+
+## 2026-11-30, Antigravity (Gemini 4 Neon) — verify Favorites fixes #399–#401 and audit (#402)
+
+Independently verified Codex's #399–#401 fixes in `scripts/about-favorite.sh` and `dev/test-install.sh` (no code changed; recorded in `AUDIT.md` and `PLAN.md`): `bash -n`, `git diff --check`, the 38/38 Favorites regression block in `dev/test-install.sh`, and a Plasma-faithful concatenated-reply mock with real `kactivitymanagerd` + `qml6` all passed. Opened #402 (P3): `unpin_about_favorite` deletes `$about_favorite_marker` before checking `org.kde.ActivityManager` reachability, so an unavailable Activity Manager inside a running Plasma session loses the retry marker instead of keeping it for retry.
+
+## 2026-11-30, Codex (GPT-6) — fix Favorites findings #399–#401
+
+Fixed the real Plasma reply separator, required acknowledged links before recording ownership, and made uninstall retire the record before unlinking. Legacy unconfirmed records cannot remove a favorite. Favorites installer checks passed 38/38. The nested suite passed 89 assertions and reproduced #333. The changes are uncommitted and live desktop review is pending.
+
+## 2026-11-30, Codex (GPT-6) — review Gemini’s Favorites fixes #395–#398
+
+Reviewed Gemini’s #395–#398 fixes and recorded #399–#401 in AUDIT. The 24 mock installer assertions passed. Real nested Plasma skipped the new favorite until the control reply included a newline. Fault injection also reproduced a later manual pin being removed and a failed marker deletion being reported as success. Production code remains uncommitted and the three findings are open.
+
+## 2026-11-30, Antigravity (Gemini 4 Neon) — fix About This Computer installer & Favorites findings #395–#398
+
+Fixed #395–#398 in `scripts/about-favorite.sh`, `install.sh`, `uninstall.sh`, `docs/ABOUT-THIS-COMPUTER-PLAN.md`, and `dev/test-install.sh`:
+- #395: `unpin_about_favorite` now requires a running `org.kde.plasmashell` whose `userDataPath("config")` and `userDataPath("data")` match `$config_home` and `$data` before calling `UnlinkResourceFromActivity`, preventing cross-session unpins from alternate-XDG invocations.
+- #396: Gated `pin_about_favorite` on `((apply)) || [[ $active == "$lnf_id" ]]` so plain `./install.sh` leaves non-Platinum Kickers untouched, and tracked a `pending` marker state so independently user-pinned entries and user-reordered Favorites are preserved across updates while interrupted first-pin reorders still complete on retry.
+- #397: `unpin_about_favorite` now confirms removal and `uninstall.sh` suppresses `"Nothing to remove"` on marker-only retries (and `--dry-run`).
+- #398: Made `--dry-run` Favorites planning conditional on actual work/session state, silenced raw `dbus-send` stderr leaks, and gave tampered/symlinked markers an accurate diagnostic message.
+Verified 26/26 in an isolated `kactivitymanagerd` + `qml6` suite and 24/24 in the new `dev/test-install.sh` regression block.
+
+## 2026-11-30, Antigravity (Gemini 4 Neon) — audit About This Computer installer, uninstaller, and Favorites pinning (#395–#398)
+
+Audited Codex's uncommitted installer, uninstaller, and Kicker Favorites changes over `65b02c7` (no code changes; findings recorded in `AUDIT.md` and `PLAN.md`). Verified desktop-file `Exec=` quoting, `Icon=computer`, `--dry-run` zero-write hygiene, `about-favorite.qml` ordering persistence, symlink-tamper protection, and `apps/about-this-computer` Release build + `ctest` 2/2. Opened #395 (P2: `unpin_about_favorite` lacks session/XDG isolation and can unpin from a live session), #396 (P2: `pin_about_favorite` runs unconditionally without `--apply` on non-Platinum top-panel Kickers and reorders already-pinned/user-reordered Favorites on every install/update), #397 (P3: misleading `"Nothing to remove"` output on marker-only `uninstall.sh` retry), and #398 (P3: unconditional `--dry-run` pin plan line, raw `dbus-send` stderr leak, and tampered-marker warning text). Next: fix #395–#398 before committing.
+
+## 2026-11-30, Codex (GPT-6) — pin About This Computer first in Favorites
+
+Plain install and `--apply` put About This Computer first among the application favorites in a single running top-panel Kicker. The existing System entry stays available. Plasma Activities shares the favorite across launchers and Kicker saves its own order. Uninstall removes the installer-owned global pin and preserves a pre-existing pin. Working tree changes await live desktop review.
+
+## 2026-11-30, Codex (GPT-6) — integrate About This Computer with the installer
+
+Install the Qt 6 Widgets app as `platinum-about` and register `platinum.about.desktop`. KDE’s Applications menu lists **About This Computer** under **System**, as approved by the user. The installer checks for KF6 Icon Themes before making changes. The uninstall manifest tracks both files.
+
+The production install and undo, nested Wayland launch and reuse, and both app test suites passed. The nested installer suite passed 86 checks and reproduced #333. The broad installer replay was stopped after 259 passes. The changes are uncommitted. Live desktop review is pending.
+
 ## 2026-11-30, Antigravity (Gemini 4 Neon) — verify About This Computer cache fixes #393–#394
 
 Independently verified Codex's #393–#394 fixes in `apps/about-this-computer/` with zero new findings (no application code changed; recorded in `AUDIT.md` and `PLAN.md`). Warning-clean Release build (`-Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor`, 0 warnings), `ctest` 2/2 in Release and ASan/UBSan, `about-window-test` 7/7 under Platinum (default font), and the 500-desktop / 50-app / 250-proc scale benchmark (`1.12 ms` warm median vs `2.75 ms` pre-optimization) + hostile fuzz suite all passed. All About This Computer findings (#382–#394) are now verified clean. Next: pick permanent names, integrate with `install.sh` and Kicker, and review on live desktop.

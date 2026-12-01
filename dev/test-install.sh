@@ -40,6 +40,9 @@ EOF
     "$project/decoration/build.sh" "$root/prebuilt/decoration" > /dev/null
     "$project/style/quick/build.sh" "$root/prebuilt/quick" > /dev/null
     "$project/plasma/build-global-menu.sh" "$root/prebuilt/global-menu" > /dev/null
+    cmake -S "$project/apps/about-this-computer" -B "$root/about-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF > /dev/null
+    cmake --build "$root/about-build" > /dev/null
+    install -Dm755 "$root/about-build/about-this-computer" "$root/prebuilt/about/about-this-computer"
     upstream_src="${M9_WHITESUR_UPSTREAM:-$(dirname "$project")/WhiteSur-icon-theme}"
     mkdir -p "$root/prebuilt-real/icons" "$root/prebuilt/icons"
     "$project/icons/build-whitesur-lavender.sh" "$upstream_src" "$root/prebuilt-real/icons" > /dev/null
@@ -49,7 +52,7 @@ EOF
     "$legacy_project/icons/build-whitesur-lavender.sh" "$upstream_src" "$root/legacy-icons" > /dev/null
     mv "$root/legacy-icons/WhiteSur-lavender-dark" "$root/prebuilt-real/icons/"
     rm -f "$root/prebuilt-real/icons"/WhiteSur-lavender{,-light,-dark}/.macos9-whitesur-lavender-build
-    cp -R "$root/prebuilt/style" "$root/prebuilt/decoration" "$root/prebuilt/quick" "$root/prebuilt/global-menu" "$root/prebuilt-real/"
+    cp -R "$root/prebuilt/style" "$root/prebuilt/decoration" "$root/prebuilt/quick" "$root/prebuilt/global-menu" "$root/prebuilt/about" "$root/prebuilt-real/"
     # Build tiny valid 3-theme icon fixture mirroring WhiteSur Lavender's symlink structure (~18 entries).
     python3 -I - "$root/prebuilt-real/icons" "$root/prebuilt/icons" << 'PYEND'
 import shutil, sys
@@ -266,13 +269,22 @@ check "the Kwi and Konsole palette is installed byte for byte" cmp \
 check "the Kate theme is installed byte for byte" cmp "$project/extras/kate/PlatinumLavender.theme" "$kate_theme"
 check "the global theme bundles the Platinum palette byte for byte" cmp \
     "$project/colors/Platinum.colors" "$data/plasma/look-and-feel/platinum.desktop/contents/colors"
-check "the record lists the 29 targets" test "$(grep -cE '^(file|dir|link)	' "$state/installed")" -eq 29
+check "the record lists the 31 targets" test "$(grep -cE '^(file|dir|link)	' "$state/installed")" -eq 31
 check "Kirigami's plugin link for the Qt Quick style points at KDE's" \
     bash -c "[[ \$(readlink '$home/.local/lib/macos9-theme/style/kf6/kirigami/platform/Platinum.so') == */kf6/kirigami/platform/org.kde.desktop.so ]]"
 check "the applet and translation are installed byte for byte" bash -c '
     cmp "$1/global-menu/plugins/plasma/applets/platinum.globalmenu.so" "$2/.local/lib/macos9-theme/global-menu/plasma/applets/platinum.globalmenu.so" &&
     cmp "$1/global-menu/plasma_applet_platinum.globalmenu.mo" "$3/locale/fr/LC_MESSAGES/plasma_applet_platinum.globalmenu.mo"
 ' _ "$M9_PREBUILT" "$home" "$data"
+check "About This Computer executable is installed byte for byte" cmp \
+    "$M9_PREBUILT/about/about-this-computer" "$home/.local/lib/macos9-theme/platinum-about"
+check "About This Computer is executable" test -x "$home/.local/lib/macos9-theme/platinum-about"
+check "the About This Computer launcher has the requested label" grep -Fxq \
+    'Name=About This Computer' "$data/applications/platinum.about.desktop"
+check "the About This Computer launcher is in System" grep -Fxq \
+    'Categories=System;' "$data/applications/platinum.about.desktop"
+check "the About This Computer launcher points to the installed executable" grep -Fxq \
+    "Exec=\"$home/.local/lib/macos9-theme/platinum-about\"" "$data/applications/platinum.about.desktop"
 check "install alone leaves the config files alone" same "$seed" "$(config_state)"
 check "install already copied the config files (taken: install)" grep -qx install "$state/backup/TAKEN"
 plugins=$home/.local/lib/macos9-theme
@@ -296,8 +308,8 @@ else
     echo "skip    the installed style plugin loads (build dev/build/styleshot first: dev/check-style.sh)"
 fi
 check "a second plain install exits 0" run install-2 "$project/install.sh"
-check "the record still lists 29 targets, nothing moved aside" \
-    bash -c "[[ \$(grep -cE '^(file|dir|link)	' '$state/installed') -eq 29 ]] && ! grep -q '^displaced' '$state/installed'"
+check "the record still lists 31 targets, nothing moved aside" \
+    bash -c "[[ \$(grep -cE '^(file|dir|link)	' '$state/installed') -eq 31 ]] && ! grep -q '^displaced' '$state/installed'"
 
 check "--apply exits 0" run apply env QT_PLUGIN_PATH="$plugins/style:$plugins/decoration" "$project/install.sh" --apply
 check "--apply preserves automatic switching and both assigned themes" bash -c '
@@ -343,7 +355,10 @@ check "after all that, the copy still matches the seed" \
 run uninstall-dry "$project/uninstall.sh" --dry-run
 check "uninstall --dry-run keeps the record and the copy" test -f "$state/installed" -a -d "$state/backup"
 check "uninstall --dry-run shows the restore" grep -q "would put back" "$root/$n-uninstall-dry.log"
+check "uninstall --dry-run keeps About This Computer" test -x "$home/.local/lib/macos9-theme/platinum-about"
 check "uninstall exits 0" run uninstall "$project/uninstall.sh"
+check "uninstall removes the About This Computer executable" test ! -e "$home/.local/lib/macos9-theme/platinum-about"
+check "uninstall removes the About This Computer entry" test ! -e "$data/applications/platinum.about.desktop"
 check "uninstall put every config and GTK file back (incl. absent ones)" same "$seed" "$(config_state)"
 check "  which takes the libadwaita import out" bash -c "! grep -qF 'macos9-theme: Platinum for libadwaita' '$config/gtk-4.0/gtk.css'"
 check "uninstall left only the pass-through for the session's running apps" \
@@ -1225,7 +1240,7 @@ fresh "a corrupt cursor archive is rejected before any writes"
 fixture=$root/bad-cursor-project
 mkdir -p "$fixture/cursors"
 cp "$project/install.sh" "$fixture/install.sh"
-for component in scripts wallpapers colors plasma; do
+for component in apps scripts wallpapers colors plasma; do
     ln -s "$project/$component" "$fixture/$component"
 done
 printf 'bad archive\n' > "$fixture/cursors/macOS-cursors.tar.xz"
@@ -1551,7 +1566,7 @@ fresh "#110 automatic WhiteSur fetch/cache, offline/corrupt/wrong-commit handlin
 no_icon_prebuilt=$root/prebuilt-cpp-only
 rm -rf "$no_icon_prebuilt"
 mkdir -p "$no_icon_prebuilt"
-cp -R "$M9_PREBUILT/style" "$M9_PREBUILT/decoration" "$M9_PREBUILT/quick" "$M9_PREBUILT/global-menu" "$no_icon_prebuilt/"
+cp -R "$M9_PREBUILT/style" "$M9_PREBUILT/decoration" "$M9_PREBUILT/quick" "$M9_PREBUILT/global-menu" "$M9_PREBUILT/about" "$no_icon_prebuilt/"
 
 custom_test_dir=$root/test-custom-icons
 rm -rf "$custom_test_dir"
@@ -3151,6 +3166,301 @@ printf '[Sounds]\nTheme=oxygen\nEnable=false\n' > "$cfg"
 check "resume sound restore from the captured state" python3 -I "$project/scripts/sound_theme.py" restore "$cfg" "$marker"
 check "  keeps Enable absent" bash -c '! grep -q "^Enable" "$1"' _ "$cfg"
 check "  keeps the restored sound theme" grep -Fxq "Theme=oxygen" "$cfg"
+
+fresh "About This Computer Favorites: session guard, order preservation, retry and diagnostics (#395-#398)"
+fav_bin=$root/about-fav-bin
+rm -rf "$fav_bin"
+mkdir -p "$fav_bin"
+fav_log=$root/about-fav.log
+fav_linked=$root/about-fav-linked
+fav_shell_cfg=$root/about-fav-shell-cfg
+fav_shell_data=$root/about-fav-shell-data
+cat > "$fav_bin/dbus-send" << 'EOF'
+#!/bin/bash
+set -euo pipefail
+args="$*"
+case $args in
+    *org.freedesktop.DBus.NameHasOwner*org.kde.plasmashell*)
+        printf '   boolean true\n'
+        ;;
+    *org.kde.PlasmaShell.evaluateScript*M9_KICKER_READY*)
+        printf '   M9_KICKER_READY\n'
+        ;;
+    *org.kde.PlasmaShell.evaluateScript*)
+        printf '   M9_KICKER_CONFIG %s\nM9_KICKER_DATA %s' \
+            "$(< "$M9_FAV_SHELL_CFG")" "$(< "$M9_FAV_SHELL_DATA")"
+        if [[ $args == *M9_KICKER_ID* ]]; then
+            [[ $args != *'\nM9_KICKER_ID '* ]] || printf '\n'
+            printf 'M9_KICKER_ID 42'
+        fi
+        printf '\n'
+        ;;
+    *org.freedesktop.DBus.GetNameOwner*org.kde.ActivityManager*)
+        [[ ${M9_FAV_FAIL_OWNER:-0} == 0 ]] || exit 1
+        printf '   string ":1.42"\n'
+        ;;
+    *IsResourceLinkedToActivity*)
+        [[ ${M9_FAV_FAIL_STATUS:-0} == 0 && ! -e $M9_FAV_LINKED.down ]] || exit 1
+        printf '   boolean %s\n' "$(< "$M9_FAV_LINKED")"
+        ;;
+    *LinkResourceToActivity*)
+        printf 'LINK\n' >> "$M9_FAV_LOG"
+        [[ ${M9_FAV_FAIL_LINK:-0} == 0 ]] || exit 1
+        printf 'true\n' > "$M9_FAV_LINKED"
+        ;;
+    *UnlinkResourceFromActivity*)
+        # Only a unique name keeps the bus from holding the call (#404).
+        if [[ $args != *--dest=:1.42\ * ]]; then
+            printf 'UNLINK-ACTIVATABLE\n' >> "$M9_FAV_LOG"
+            exit 1
+        fi
+        printf 'UNLINK\n' >> "$M9_FAV_LOG"
+        if [[ -n ${M9_FAV_UNLINK_ERROR:-} ]]; then
+            # Activity Manager goes away between the status query and unlink.
+            printf '%s\n' "$M9_FAV_UNLINK_ERROR" >&2
+            : > "$M9_FAV_LINKED.down"
+            exit 1
+        fi
+        [[ ${M9_FAV_FAIL_UNLINK:-0} == 0 ]] || exit 1
+        printf 'false\n' > "$M9_FAV_LINKED"
+        ;;
+    *)
+        exit 0
+        ;;
+esac
+EOF
+cat > "$fav_bin/qml6" << 'EOF'
+#!/bin/bash
+printf 'QML %s\n' "$*" >> "$M9_FAV_LOG"
+EOF
+cat > "$fav_bin/kbuildsycoca6" << 'EOF'
+#!/bin/bash
+printf 'SYCOCA\n' >> "$M9_FAV_LOG"
+EOF
+chmod +x "$fav_bin/dbus-send" "$fav_bin/qml6" "$fav_bin/kbuildsycoca6"
+
+# #398: install.sh --dry-run without Plasma shell omits the Favorites plan.
+check "#398 dry-run without Plasma shell omits Favorites plan" \
+    bash -c '"$1/install.sh" --dry-run > "$2" 2>&1 && ! grep -Fq "application favorites" "$2"' _ "$project" "$root/fav-dry-noshell.log"
+
+# #396: plain install on Breeze with a running top-panel Kicker does not pin.
+: > "$fav_log"
+printf 'false\n' > "$fav_linked"
+printf '%s\n' "$config" > "$fav_shell_cfg"
+printf '%s\n' "$data" > "$fav_shell_data"
+check "#396 plain install on Breeze succeeds" run fav-breeze \
+    env PATH="$fav_bin:$PATH" M9_FAV_LOG="$fav_log" M9_FAV_LINKED="$fav_linked" \
+    M9_FAV_SHELL_CFG="$fav_shell_cfg" M9_FAV_SHELL_DATA="$fav_shell_data" "$project/install.sh"
+check "#396 plain install on Breeze leaves Favorites untouched" test ! -s "$fav_log"
+check "#396 plain install on Breeze creates no favorite marker" test ! -e "$state/about-favorite"
+
+# #396: active Platinum with user-pinned entry preserves order and ownership.
+printf '[KDE]\nwidgetStyle=Platinum\nLookAndFeelPackage=platinum.desktop\n' > "$config/kdeglobals"
+: > "$fav_log"
+printf 'true\n' > "$fav_linked"
+check "#396 active Platinum install with user-pinned entry succeeds" run fav-user-pinned \
+    env PATH="$fav_bin:$PATH" M9_FAV_LOG="$fav_log" M9_FAV_LINKED="$fav_linked" \
+    M9_FAV_SHELL_CFG="$fav_shell_cfg" M9_FAV_SHELL_DATA="$fav_shell_data" "$project/install.sh"
+check "#396 user-pinned entry is not reordered" test ! -s "$fav_log"
+check "#396 user-pinned entry creates no marker" test ! -e "$state/about-favorite"
+
+# #396: fresh pin on active Platinum links, orders once, and preserves order on update.
+: > "$fav_log"
+printf 'false\n' > "$fav_linked"
+check "#396 fresh pin on active Platinum succeeds" run fav-fresh-pin \
+    env PATH="$fav_bin:$PATH" M9_FAV_LOG="$fav_log" M9_FAV_LINKED="$fav_linked" \
+    M9_FAV_SHELL_CFG="$fav_shell_cfg" M9_FAV_SHELL_DATA="$fav_shell_data" "$project/install.sh"
+check "#396 fresh pin linked and ran qml6 reorder" bash -c 'grep -qx LINK "$1" && grep -q "^QML " "$1"' _ "$fav_log"
+check "#396 fresh pin finalized marker without pending" bash -c '[[ $(< "$1") == applications:platinum.about.desktop ]]' _ "$state/about-favorite"
+: > "$fav_log"
+check "#396 repeat install on active Platinum succeeds" run fav-reinstall \
+    env PATH="$fav_bin:$PATH" M9_FAV_LOG="$fav_log" M9_FAV_LINKED="$fav_linked" \
+    M9_FAV_SHELL_CFG="$fav_shell_cfg" M9_FAV_SHELL_DATA="$fav_shell_data" "$project/install.sh"
+check "#396 repeat install preserves user order (no qml6 call)" test ! -s "$fav_log"
+
+# #396: pending-order marker retries qml6 and clears pending.
+printf 'applications:platinum.about.desktop\tlinked-pending-order\n' > "$state/about-favorite"
+: > "$fav_log"
+check "#396 pending-order retry succeeds" run fav-pending-retry \
+    env PATH="$fav_bin:$PATH" M9_FAV_LOG="$fav_log" M9_FAV_LINKED="$fav_linked" \
+    M9_FAV_SHELL_CFG="$fav_shell_cfg" M9_FAV_SHELL_DATA="$fav_shell_data" "$project/install.sh"
+check "#396 pending-order retry ran qml6 without re-linking" bash -c 'grep -q "^QML " "$1" && ! grep -qx LINK "$1"' _ "$fav_log"
+check "#396 pending-order retry cleared pending" bash -c '[[ $(< "$1") == applications:platinum.about.desktop ]]' _ "$state/about-favorite"
+
+# Remove the installed files while no Plasma shell is running so only the
+# favorite marker remains for the cross-session (#395) and retry (#397) checks.
+check "#397 uninstall without Plasma removes files and keeps favorite marker" \
+    bash -c '! "$1/uninstall.sh" > "$2" 2>&1 && test ! -e "$3/installed" && test -f "$3/about-favorite"' \
+    _ "$project" "$root/fav-uninst-noshell.log" "$state"
+
+# #395: uninstall with non-matching Plasma session keeps marker and does not unlink.
+: > "$fav_log"
+printf '%s\n' "$root/other-home/.config" > "$fav_shell_cfg"
+printf '%s\n' "$root/other-home/.local/share" > "$fav_shell_data"
+check "#395 uninstall from non-matching session exits 1" \
+    bash -c '! PATH="$1:$PATH" M9_FAV_LOG="$2" M9_FAV_LINKED="$3" M9_FAV_SHELL_CFG="$4" M9_FAV_SHELL_DATA="$5" "$6/uninstall.sh" > "$7" 2>&1' \
+    _ "$fav_bin" "$fav_log" "$fav_linked" "$fav_shell_cfg" "$fav_shell_data" "$project" "$root/fav-cross-session.log"
+check "#395 non-matching session did not call UnlinkResourceFromActivity" test ! -s "$fav_log"
+check "#395 non-matching session kept the marker for retry" test -f "$state/about-favorite"
+
+# #397: marker-only uninstall retry (--dry-run and real run) does not print Nothing to remove.
+printf '%s\n' "$config" > "$fav_shell_cfg"
+printf '%s\n' "$data" > "$fav_shell_data"
+check "#397 marker-only --dry-run plans removal without Nothing to remove" \
+    bash -c '"$1/uninstall.sh" --dry-run > "$2" 2>&1 && grep -Fq "would remove the About This Computer favorite" "$2" && ! grep -Fq "Nothing to remove" "$2"' \
+    _ "$project" "$root/fav-retry-dry.log"
+check "#397 marker-only retry succeeds with matching session" run fav-retry-real \
+    env PATH="$fav_bin:$PATH" M9_FAV_LOG="$fav_log" M9_FAV_LINKED="$fav_linked" \
+    M9_FAV_SHELL_CFG="$fav_shell_cfg" M9_FAV_SHELL_DATA="$fav_shell_data" "$project/uninstall.sh"
+check "#397 marker-only retry unlinked favorite and confirmed removal" \
+    bash -c 'grep -qx UNLINK "$1" && grep -Fq "Removed the About This Computer favorite" "$2" && ! grep -Fq "Nothing to remove" "$2"' \
+    _ "$fav_log" "$root/$n-fav-retry-real.log"
+check "#397 marker-only retry cleaned up state folder" test ! -e "$state"
+
+favorite_run() {
+    env PATH="$fav_bin:$PATH" M9_FAV_LOG="$fav_log" M9_FAV_LINKED="$fav_linked" \
+        M9_FAV_SHELL_CFG="$fav_shell_cfg" M9_FAV_SHELL_DATA="$fav_shell_data" "$@"
+}
+
+fresh "#400 a rejected pin must not claim a later manual favorite"
+printf '[KDE]\nwidgetStyle=Platinum\nLookAndFeelPackage=platinum.desktop\n' > "$config/kdeglobals"
+: > "$fav_log"
+printf 'false\n' > "$fav_linked"
+check "install succeeds when only the favorite request fails" run fav-rejected \
+    favorite_run M9_FAV_FAIL_LINK=1 "$project/install.sh"
+check "a rejected pin leaves no ownership marker" test ! -e "$state/about-favorite"
+printf 'true\n' > "$fav_linked"
+# Exercise marker-only uninstall in the mock without starting a full panel restore.
+# The unowned case needs only the clean-up of the real installed files.
+check "uninstall after a manual pin succeeds" run fav-manual "$project/uninstall.sh"
+check "the later manual favorite remains" grep -Fxq true "$fav_linked"
+
+mkdir -p "$state"
+printf 'applications:platinum.about.desktop\tpending\n' > "$state/about-favorite"
+check "uninstall discards an old unconfirmed marker" run fav-legacy favorite_run "$project/uninstall.sh"
+check "the old marker did not authorize removing the favorite" grep -Fxq true "$fav_linked"
+check "the old unconfirmed marker is gone" test ! -e "$state/about-favorite"
+
+cat > "$fav_bin/rm" << 'EOF'
+#!/bin/bash
+if [[ ${M9_FAV_FAIL_RM:-0} == 1 && ${!#} == */about-favorite ]]; then
+    exit 1
+fi
+exec /usr/bin/rm "$@"
+EOF
+chmod +x "$fav_bin/rm"
+mkdir -p "$state"
+printf 'applications:platinum.about.desktop\n' > "$state/about-favorite"
+: > "$fav_log"
+check "#401 marker deletion failure returns an error" bash -c '
+    ! env PATH="$1:$PATH" M9_FAV_LOG="$2" M9_FAV_LINKED="$3" M9_FAV_SHELL_CFG="$4" \
+        M9_FAV_SHELL_DATA="$5" M9_FAV_FAIL_RM=1 "$6/uninstall.sh" > "$7" 2>&1 &&
+    ! grep -q "Removed the About This Computer favorite" "$7"
+' _ "$fav_bin" "$fav_log" "$fav_linked" "$fav_shell_cfg" "$fav_shell_data" "$project" "$root/fav-rm-failure.log"
+check "uninstall leaves the pin and marker in place" bash -c '
+    grep -Fxq true "$1" && test -f "$2"
+' _ "$fav_linked" "$state/about-favorite"
+check "marker deletion failure made no unlink call" test ! -s "$fav_log"
+
+if favorite_run M9_FAV_FAIL_UNLINK=1 "$project/uninstall.sh" > "$root/fav-unlink-failure.log" 2>&1; then
+    fail "confirmed unlink failure reports an error"
+else
+    pass "confirmed unlink failure reports an error"
+fi
+check "a confirmed existing link restores the marker for retry" test -f "$state/about-favorite"
+check "retry removes the pin" run fav-rm-retry favorite_run "$project/uninstall.sh"
+check "retry removed the link and marker" bash -c '
+    grep -Fxq false "$1" && test ! -e "$2"
+' _ "$fav_linked" "$state/about-favorite"
+
+# #402: unavailable Activity Manager keeps the retry marker intact.
+mkdir -p "$state"
+printf 'applications:platinum.about.desktop\n' > "$state/about-favorite"
+printf 'true\n' > "$fav_linked"
+: > "$fav_log"
+check "#402 unavailable Activity Manager returns an error and keeps marker" bash -c '
+    ! env PATH="$1:$PATH" M9_FAV_LOG="$2" M9_FAV_LINKED="$3" M9_FAV_SHELL_CFG="$4" \
+        M9_FAV_SHELL_DATA="$5" M9_FAV_FAIL_STATUS=1 "$6/uninstall.sh" > "$7" 2>&1 &&
+    grep -Fq "rerun uninstall.sh from your Plasma session" "$7" &&
+    test -f "$8"
+' _ "$fav_bin" "$fav_log" "$fav_linked" "$fav_shell_cfg" "$fav_shell_data" "$project" "$root/fav-am-down.log" "$state/about-favorite"
+check "#402 unavailable Activity Manager made no unlink call" test ! -s "$fav_log"
+check "#402 retry succeeds once Activity Manager returns" run fav-am-retry favorite_run "$project/uninstall.sh"
+check "#402 retry removed the link and marker" bash -c '
+    grep -Fxq false "$1" && test ! -e "$2"
+' _ "$fav_linked" "$state/about-favorite"
+
+# #402: already-unlinked entry removes the stale marker without unlinking.
+mkdir -p "$state"
+printf 'applications:platinum.about.desktop\n' > "$state/about-favorite"
+printf 'false\n' > "$fav_linked"
+: > "$fav_log"
+check "#402 already-unlinked entry succeeds and retires stale marker" run fav-already-unlinked favorite_run "$project/uninstall.sh"
+check "#402 already-unlinked entry made no unlink call and cleaned up state" bash -c '
+    test ! -s "$1" && test ! -e "$2" && grep -Fq "Removed the About This Computer favorite record" "$3" && ! grep -Fq "Nothing to remove" "$3"
+' _ "$fav_log" "$state" "$root/$n-fav-already-unlinked.log"
+
+# #404: no unique name to send the unlink to, so nothing is attempted.
+mkdir -p "$state"
+printf 'applications:platinum.about.desktop\n' > "$state/about-favorite"
+printf 'true\n' > "$fav_linked"
+: > "$fav_log"
+if favorite_run M9_FAV_FAIL_OWNER=1 "$project/uninstall.sh" > "$root/fav-no-owner.log" 2>&1; then
+    fail "#404 Activity Manager gone before the unlink reports an error"
+else
+    pass "#404 Activity Manager gone before the unlink reports an error"
+fi
+check "  keeps the record" test -f "$state/about-favorite"
+check "  asks to rerun uninstall.sh" grep -Fq "rerun uninstall.sh from your Plasma session" "$root/fav-no-owner.log"
+check "  makes no unlink call" test ! -s "$fav_log"
+check "  retry succeeds" run fav-no-owner-retry favorite_run "$project/uninstall.sh"
+check "  retry unlinked through the unique name" same UNLINK "$(< "$fav_log")"
+check "  and removed the link and record" bash -c 'grep -Fxq false "$1" && test ! -e "$2"' _ "$fav_linked" "$state/about-favorite"
+
+# #403: Activity Manager goes away after the status query. A call the bus or
+# service rejected keeps the record; an ambiguous failure must not.
+fav_bus_error=org.freedesktop.DBus.Error
+for fav_case in \
+    "keep|Error $fav_bus_error.ServiceUnknown: The name :1.42 was not provided by any .service files" \
+    "keep|Error $fav_bus_error.NameHasNoOwner: Name ':1.42' has no owner" \
+    "keep|Error $fav_bus_error.UnknownObject: No such object path '/ActivityManager/Resources/Linking'" \
+    "keep|Failed to open connection to \"session\" message bus: Connection refused" \
+    "drop|Error $fav_bus_error.NoReply: Message recipient disconnected from message bus without replying" \
+    "drop|Error $fav_bus_error.TimedOut: Connection timed out" \
+    "drop|Error $fav_bus_error.Failed: $fav_bus_error.ServiceUnknown: quoted in another error"; do
+    fav_message=${fav_case#*|}
+    fav_name=${fav_message%%: *}
+    mkdir -p "$state"
+    printf 'applications:platinum.about.desktop\tlinked-pending-order\n' > "$state/about-favorite"
+    printf 'true\n' > "$fav_linked"
+    : > "$fav_log"
+    if favorite_run M9_FAV_UNLINK_ERROR="$fav_message" "$project/uninstall.sh" > "$root/fav-race.log" 2>&1; then
+        fail "#403 $fav_name: uninstall reports an error"
+    else
+        pass "#403 $fav_name: uninstall reports an error"
+    fi
+    check "  after one unlink call" same UNLINK "$(< "$fav_log")"
+    rm -f "$fav_linked.down"
+    if [[ $fav_case == keep* ]]; then
+        check "  keeps the exact record" same $'applications:platinum.about.desktop\tlinked-pending-order' "$(cat "$state/about-favorite" 2> /dev/null)"
+        check "  asks to rerun uninstall.sh" grep -Fq "rerun uninstall.sh from your Plasma session" "$root/fav-race.log"
+        check "  retry succeeds" run fav-race-retry favorite_run "$project/uninstall.sh"
+        check "  retry removed the link and record" bash -c 'grep -Fxq false "$1" && test ! -e "$2"' _ "$fav_linked" "$state/about-favorite"
+    else
+        check "  leaves no record" test ! -e "$state/about-favorite"
+        check "  says removal wasn't verified" grep -Fq "couldn't verify removal" "$root/fav-race.log"
+        check "  a later uninstall succeeds" run fav-race-later favorite_run "$project/uninstall.sh"
+        check "  and leaves a pin it can't claim" grep -Fxq true "$fav_linked"
+    fi
+done
+
+# #398: tampered/symlinked marker refuses safely with accurate warning.
+mkdir -p "$state"
+printf 'applications:platinum.about.desktop\n' > "$root/fav-symlink-victim"
+ln -s "$root/fav-symlink-victim" "$state/about-favorite"
+check "#398 symlinked marker exits 1 with unexpected-record warning" \
+    bash -c '! "$1/uninstall.sh" > "$2" 2>&1 && grep -Fq "is unexpected; left it alone" "$2" && ! grep -Fq "rerun uninstall.sh from your Plasma session" "$2" && test -f "$3"' \
+    _ "$project" "$root/fav-symlink.log" "$root/fav-symlink-victim"
 
 echo
 if ((failed)); then

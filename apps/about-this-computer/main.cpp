@@ -83,6 +83,7 @@ int main(int argc, char *argv[])
     QApplication app(argc, argv);
     QApplication::setApplicationName(u"about-this-computer"_s);
     QApplication::setApplicationDisplayName(QObject::tr("About This Computer"));
+    QApplication::setDesktopFileName(u"platinum.about"_s);
 
     Activation activation;
     auto bus = QDBusConnection::sessionBus();
