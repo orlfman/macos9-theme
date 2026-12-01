@@ -78,19 +78,40 @@ public:
     // always follows the original exported submenu.
     QHash<int, QMenu *> m_ownedSubmenus;
     QHash<int, QPointer<QAction>> m_loadingActions;
+    struct AppliedLayout {
+        quint32 revision = 0;
+        quint64 sequence = 0;
+    };
+    QHash<int, AppliedLayout> m_appliedLayouts;
+    quint64 m_layoutRequestSequence = 0;
     QTimer m_pendingLayoutUpdateTimer;
 
     QSet<int> m_pendingLayoutUpdates;
 
+    static bool isOlderRevision(quint32 incoming, quint32 applied)
+    {
+        return incoming != applied && static_cast<quint32>(applied - incoming) < 0x80000000u;
+    }
+
+    bool isStaleLayout(int id, quint32 revision, quint64 sequence) const
+    {
+        const auto it = m_appliedLayouts.constFind(id);
+        if (it == m_appliedLayouts.constEnd()) {
+            return false;
+        }
+        return isOlderRevision(revision, it->revision) || (revision == it->revision && sequence < it->sequence);
+    }
+
     QDBusPendingCallWatcher *refresh(int id, QPointer<QAction> loading = {})
     {
+        const quint64 sequence = ++m_layoutRequestSequence;
         auto call = m_interface->GetLayout(id, 1, QStringList());
         auto *watcher = new QDBusPendingCallWatcher(call, q);
         watcher->setProperty(DBUSMENU_PROPERTY_ID, id);
         QPointer<QAction> heading = m_actionForId.value(id);
-        QObject::connect(watcher, &QDBusPendingCallWatcher::finished, q, [this, id, heading, watcher, loading] {
+        QObject::connect(watcher, &QDBusPendingCallWatcher::finished, q, [this, id, heading, watcher, loading, sequence] {
             if (id == 0 || (heading && m_actionForId.value(id) == heading)) {
-                q->slotGetLayoutFinished(watcher, loading);
+                q->slotGetLayoutFinished(watcher, loading, sequence);
             } else {
                 watcher->deleteLater();
             }
@@ -104,6 +125,7 @@ public:
             m_actionForId.remove(id);
             m_ownedSubmenus.remove(id);
             m_loadingActions.remove(id);
+            m_appliedLayouts.remove(id);
         }
     }
 
@@ -381,7 +403,7 @@ void DBusMenuImporter::slotItemActivationRequested(int id, uint /*timestamp*/)
     actionActivationRequested(action);
 }
 
-void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher, QAction *loading)
+void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher, QAction *loading, quint64 requestSequence)
 {
     int parentId = watcher->property(DBUSMENU_PROPERTY_ID).toInt();
     watcher->deleteLater();
@@ -401,10 +423,18 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher, Q
 #ifdef BENCHMARK
     qDebug() << "- items received:" << sChrono.elapsed() << "ms";
 #endif
+    const quint32 revision = reply.argumentAt<0>();
     DBusMenuLayoutItem rootItem = reply.argumentAt<1>();
 
     if (!menu) {
         qDebug(DBUSMENUQT) << "No menu for id" << parentId;
+        return;
+    }
+
+    if (d->isStaleLayout(parentId, revision, requestSequence)) {
+        // Keep the newer layout intact, while still finishing the active
+        // loading request if no newer populated reply already cleared it (#431).
+        d->finishLoading(parentId, menu, loading);
         return;
     }
 
@@ -418,6 +448,7 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher, Q
     if (!owner) {
         return;
     }
+    d->m_appliedLayouts.insert(parentId, {revision, requestSequence});
     int position = 0;
     for (const DBusMenuLayoutItem &dbusMenuItem : std::as_const(rootItem.children)) {
         DBusMenuImporterPrivate::ActionForId::Iterator it = d->m_actionForId.find(dbusMenuItem.id);

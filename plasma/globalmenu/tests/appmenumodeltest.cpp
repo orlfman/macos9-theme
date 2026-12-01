@@ -116,8 +116,13 @@ public:
                     root.children.append(item(10, QStringLiteral("_Open")));
                 }
             }
-            auto reply = message.createReply({QVariant::fromValue(1u), QVariant::fromValue(root)});
-            if (delayFileLayout && parentId == 1) {
+            const quint32 revision = parentId == 1 ? fileLayoutRevision : 1u;
+            auto reply = message.createReply({QVariant::fromValue(revision), QVariant::fromValue(root)});
+            if (holdNextFileLayout && parentId == 1) {
+                holdNextFileLayout = false;
+                message.setDelayedReply(true);
+                heldFileLayoutReply = reply;
+            } else if (delayFileLayout && parentId == 1) {
                 message.setDelayedReply(true);
                 QTimer::singleShot(40, this, [connection, reply] { connection.send(reply); });
             } else {
@@ -161,6 +166,9 @@ public:
     bool holdFileAboutToShow = false;
     bool aboutToShowNeedUpdate = false;
     QDBusMessage heldReply;
+    quint32 fileLayoutRevision = 1u;
+    bool holdNextFileLayout = false;
+    QDBusMessage heldFileLayoutReply;
     int getLayoutCalls = 0;
     bool includeRoot = true;
     bool includeFile = true;
@@ -416,6 +424,89 @@ void AppMenuModelTest::fallbackApplicationFallback()
     QCOMPARE(applet.currentIndex(), -1);
     fakeMenu.includeOpen = false;
     changed.setArguments({QVariant::fromValue(6u), 1});
+    QVERIFY(connection.send(changed));
+    QTRY_VERIFY(model.index(0, 0).data(AppMenuModel::ActionRole).value<QAction *>()->menu()->isEmpty());
+
+    // Out-of-order older GetLayout reply must not erase a newer populated popup (#431).
+    fakeMenu.fileLayoutRevision = 3u;
+    fakeMenu.holdNextFileLayout = true;
+    fakeMenu.heldFileLayoutReply = QDBusMessage();
+    applet.trigger(&context, 0);
+    QVERIFY(popup && popup->isVisible());
+    QCOMPARE(applet.currentIndex(), 0);
+    QTRY_COMPARE(fakeMenu.heldFileLayoutReply.type(), QDBusMessage::ReplyMessage);
+    const QDBusMessage staleEmptyRev3 = fakeMenu.heldFileLayoutReply;
+
+    fakeMenu.includeOpen = true;
+    fakeMenu.fileLayoutRevision = 4u;
+    changed.setArguments({QVariant::fromValue(4u), 1});
+    QVERIFY(connection.send(changed));
+    QTRY_COMPARE(popup->actions().size(), 2);
+    QCOMPARE(popup->actions().constFirst()->text(), QStringLiteral("&Save"));
+
+    QVERIFY(connection.send(staleEmptyRev3));
+    QTest::qWait(30);
+    QVERIFY(popup && popup->isVisible());
+    QCOMPARE(applet.currentIndex(), 0);
+    QCOMPARE(popup->actions().size(), 2);
+    QCOMPARE(popup->actions().constFirst()->text(), QStringLiteral("&Save"));
+    popup->hide();
+    QCOMPARE(applet.currentIndex(), -1);
+
+    // A stale loading reply arriving after a newer empty layout must still finish
+    // and dismiss the Loading placeholder rather than leaving it stuck (#431).
+    fakeMenu.includeOpen = false;
+    fakeMenu.fileLayoutRevision = 5u;
+    changed.setArguments({QVariant::fromValue(5u), 1});
+    QVERIFY(connection.send(changed));
+    QTRY_VERIFY(model.index(0, 0).data(AppMenuModel::ActionRole).value<QAction *>()->menu()->isEmpty());
+
+    fakeMenu.holdNextFileLayout = true;
+    fakeMenu.heldFileLayoutReply = QDBusMessage();
+    applet.trigger(&context, 0);
+    QVERIFY(popup && popup->isVisible());
+    QCOMPARE(applet.currentIndex(), 0);
+    QTRY_COMPARE(fakeMenu.heldFileLayoutReply.type(), QDBusMessage::ReplyMessage);
+    const QDBusMessage staleLoadingRev5 = fakeMenu.heldFileLayoutReply;
+
+    fakeMenu.fileLayoutRevision = 6u;
+    const int layoutsBeforeEmptyRev6 = fakeMenu.getLayoutCalls;
+    changed.setArguments({QVariant::fromValue(6u), 1});
+    QVERIFY(connection.send(changed));
+    QTRY_VERIFY(fakeMenu.getLayoutCalls > layoutsBeforeEmptyRev6);
+    QTest::qWait(20);
+    QVERIFY(popup && popup->isVisible());
+    QCOMPARE(applet.currentIndex(), 0);
+
+    QVERIFY(connection.send(staleLoadingRev5));
+    QTRY_COMPARE(applet.currentIndex(), -1);
+    QVERIFY(!popup->isVisible());
+
+    // Out-of-order replies with an unchanged revision (constant-revision exporter)
+    // must also preserve the newer request's populated popup (#431).
+    fakeMenu.holdNextFileLayout = true;
+    fakeMenu.heldFileLayoutReply = QDBusMessage();
+    applet.trigger(&context, 0);
+    QVERIFY(popup && popup->isVisible());
+    QTRY_COMPARE(fakeMenu.heldFileLayoutReply.type(), QDBusMessage::ReplyMessage);
+    const QDBusMessage staleSameRev6 = fakeMenu.heldFileLayoutReply;
+
+    fakeMenu.includeOpen = true;
+    changed.setArguments({QVariant::fromValue(6u), 1});
+    QVERIFY(connection.send(changed));
+    QTRY_COMPARE(popup->actions().size(), 2);
+
+    QVERIFY(connection.send(staleSameRev6));
+    QTest::qWait(30);
+    QVERIFY(popup && popup->isVisible());
+    QCOMPARE(applet.currentIndex(), 0);
+    QCOMPARE(popup->actions().size(), 2);
+    popup->hide();
+    QCOMPARE(applet.currentIndex(), -1);
+
+    fakeMenu.includeOpen = false;
+    fakeMenu.fileLayoutRevision = 7u;
+    changed.setArguments({QVariant::fromValue(7u), 1});
     QVERIFY(connection.send(changed));
     QTRY_VERIFY(model.index(0, 0).data(AppMenuModel::ActionRole).value<QAction *>()->menu()->isEmpty());
 

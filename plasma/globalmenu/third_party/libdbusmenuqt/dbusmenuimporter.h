@@ -49,7 +49,7 @@ private Q_SLOTS:
 private:
     void requestMenuUpdate(QMenu *menu, QAction *loading);
     void slotAboutToShowDBusCallFinished(QDBusPendingCallWatcher *watcher, QAction *loading);
-    void slotGetLayoutFinished(QDBusPendingCallWatcher *watcher, QAction *loading);
+    void slotGetLayoutFinished(QDBusPendingCallWatcher *watcher, QAction *loading, quint64 requestSequence);
     Q_DISABLE_COPY(DBusMenuImporter)
     DBusMenuImporterPrivate *const d;
     friend class DBusMenuImporterPrivate;
