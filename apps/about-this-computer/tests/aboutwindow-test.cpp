@@ -1,4 +1,5 @@
 #include "aboutwindow.h"
+#include "appcontrol.h"
 
 #include <KIconLoader>
 
@@ -7,6 +8,10 @@
 #include <QFileInfo>
 #include <QIcon>
 #include <QLabel>
+#include <QMenuBar>
+#include <QMessageBox>
+#include <QProcess>
+#include <QStandardPaths>
 #include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTextDocument>
@@ -15,6 +20,8 @@
 
 #include <memory>
 #include <unistd.h>
+#include <csignal>
+#include <sys/resource.h>
 
 using namespace Qt::StringLiterals;
 
@@ -58,6 +65,185 @@ class AboutWindowTest : public QObject
     Q_OBJECT
 
 private Q_SLOTS:
+    void menuActions()
+    {
+        Fixture fixture;
+        fixture.app(u"editor"_s, 101, "Editor");
+        fixture.pss(101, 128);
+        About::AboutWindow window(fixture.paths);
+        window.show();
+        window.activateWindow();
+        auto *bar = window.findChild<QMenuBar *>();
+        QVERIFY(bar);
+        const auto menus = bar->actions();
+        QCOMPARE(menus.size(), 4);
+        QCOMPARE(menus[0]->text(), u"&File"_s);
+        QCOMPARE(menus[1]->text(), u"&Edit"_s);
+        QCOMPARE(menus[2]->text(), u"&View"_s);
+        QCOMPARE(menus[3]->text(), u"&Help"_s);
+        const auto file = menus[0]->menu()->actions();
+        QCOMPARE(file[0]->text(), u"Preferences"_s);
+        QVERIFY(!file[0]->isEnabled());
+        QCOMPARE(file[1]->text(), u"Quit"_s);
+        const auto edit = menus[1]->menu()->actions();
+        QCOMPARE(edit[0]->text(), u"Close Selected Application"_s);
+        QCOMPARE(edit[1]->text(), u"End Task"_s);
+        QVERIFY(!edit[0]->isEnabled());
+        QVERIFY(!edit[1]->isEnabled());
+        QCOMPARE(menus[3]->menu()->actions().front()->text(), u"GitHub Repository"_s);
+
+        auto *view = window.findChild<QTreeView *>();
+        QTRY_COMPARE(view->model()->rowCount(), 2);
+        view->setFocus();
+        QTest::keyClick(view, Qt::Key_End);
+        QTest::keyClick(view, Qt::Key_Home);
+        QCOMPARE(view->selectionModel()->selectedRows().size(), 1);
+        const auto toggle = menus[2]->menu()->actions()[1];
+        QCOMPARE(toggle->text(), u"Hide Menu Bar"_s);
+        toggle->trigger();
+        QVERIFY(bar->isHidden());
+        QTest::keyClick(view, Qt::Key_M, Qt::ControlModifier);
+        QTRY_VERIFY(bar->isVisible());
+        QCOMPARE(bar->actions(), menus);
+        QTest::keyClick(view, Qt::Key_M, Qt::ControlModifier);
+        QTRY_VERIFY(bar->isHidden());
+        QTest::keyClick(view, Qt::Key_M, Qt::ControlModifier);
+        QTRY_VERIFY(bar->isVisible());
+
+        QVERIFY(QFile::remove(fixture.dir.filePath(u"usr/share/applications/editor.desktop"_s)));
+        QTRY_COMPARE(view->model()->rowCount(), 1);
+        QVERIFY(view->selectionModel()->selectedRows().isEmpty());
+        file[1]->trigger();
+        QTRY_VERIFY(!window.isVisible());
+    }
+
+    void screenshotSaves()
+    {
+        Fixture fixture;
+        const auto originalConfig = qgetenv("XDG_CONFIG_HOME");
+        const auto restore = qScopeGuard([originalConfig] {
+            if (originalConfig.isNull()) {
+                qunsetenv("XDG_CONFIG_HOME");
+            } else {
+                qputenv("XDG_CONFIG_HOME", originalConfig);
+            }
+        });
+        qputenv("XDG_CONFIG_HOME", QFile::encodeName(fixture.dir.path()));
+        const auto pictures = fixture.dir.filePath(u"Custom Pictures"_s);
+        fixture.write(u"user-dirs.dirs"_s, "XDG_PICTURES_DIR=\"" + QFile::encodeName(pictures) + "\"\n");
+        About::AboutWindow window(fixture.paths);
+        window.show();
+        auto *bar = window.findChild<QMenuBar *>();
+        const auto capture = bar->actions()[2]->menu()->actions()[0];
+        QCOMPARE(capture->text(), u"Take Screenshot"_s);
+        const QDir directory(pictures);
+        for (int expectedCount : {1, 2}) {
+            capture->trigger();
+            QTRY_COMPARE(directory.entryList({u"*.png"_s}, QDir::Files).size(), expectedCount);
+            QTRY_VERIFY(window.findChild<QMessageBox *>());
+            auto *message = window.findChild<QMessageBox *>();
+            QCOMPARE(message->icon(), QMessageBox::Information);
+            message->accept();
+            QTRY_VERIFY(!window.findChild<QMessageBox *>());
+        }
+        fixture.write(u"normal-file"_s, "");
+        const auto permissions = QFileInfo(fixture.dir.filePath(u"normal-file"_s)).permissions();
+        for (const auto &name : directory.entryList({u"*.png"_s}, QDir::Files)) {
+            QCOMPARE(QFileInfo(directory.filePath(name)).permissions(), permissions);
+            const QImage image(directory.filePath(name), "PNG");
+            QVERIFY(!image.isNull());
+            QCOMPARE(image.size(), window.size() * window.devicePixelRatioF());
+            bool hasContent = false;
+            for (int y = 0; y < image.height() && !hasContent; ++y) {
+                for (int x = 0; x < image.width() && !hasContent; ++x) {
+                    hasContent = image.pixel(x, y) != image.pixel(0, 0);
+                }
+            }
+            QVERIFY(hasContent);
+        }
+        // Force a partial write after Qt has opened the PNG successfully.
+        {
+            struct rlimit previous {};
+            QVERIFY(getrlimit(RLIMIT_FSIZE, &previous) == 0);
+            const auto previousHandler = std::signal(SIGXFSZ, SIG_IGN);
+            QVERIFY(previousHandler != SIG_ERR);
+            const auto restoreLimit = qScopeGuard([&] {
+                setrlimit(RLIMIT_FSIZE, &previous);
+                std::signal(SIGXFSZ, previousHandler);
+            });
+            const struct rlimit smallLimit{1000, previous.rlim_max};
+            QVERIFY(setrlimit(RLIMIT_FSIZE, &smallLimit) == 0);
+            capture->trigger();
+            QTRY_VERIFY(window.findChild<QMessageBox *>());
+            auto *warning = window.findChild<QMessageBox *>();
+            QCOMPARE(warning->icon(), QMessageBox::Warning);
+            QCOMPARE(directory.entryList({u"*.png"_s}, QDir::Files).size(), 2);
+            warning->accept();
+            QTRY_VERIFY(!window.findChild<QMessageBox *>());
+        }
+        fixture.write(u"Blocked Pictures"_s, "regular file");
+        fixture.write(u"user-dirs.dirs"_s, "XDG_PICTURES_DIR=\""
+            + QFile::encodeName(fixture.dir.filePath(u"Blocked Pictures"_s)) + "\"\n");
+        capture->trigger();
+        QTRY_VERIFY(window.findChild<QMessageBox *>());
+        auto *message = window.findChild<QMessageBox *>();
+        QCOMPARE(message->icon(), QMessageBox::Warning);
+        QVERIFY(message->text().contains(u"Blocked Pictures"_s));
+    }
+
+    void endTaskKeepsVerifiedProcessIdentity()
+    {
+        const auto executable = QStandardPaths::findExecutable(u"sleep"_s);
+        QVERIFY(!executable.isEmpty());
+        const auto start = [&](QProcess &process, const QString &display) {
+            auto env = QProcessEnvironment::systemEnvironment();
+            env.insert(u"DISPLAY"_s, display);
+            process.setProcessEnvironment(env);
+            process.start(executable, {u"30"_s});
+            if (!process.waitForStarted()) return false;
+            return QTest::qWaitFor([&] {
+                QFile environment(u"/proc/%1/environ"_s.arg(process.processId()));
+                return environment.open(QIODevice::ReadOnly)
+                    && About::graphicalDisplay("DISPLAY", environment.readAll()) == display.toLatin1();
+            });
+        };
+        QProcess selected;
+        QProcess otherSession;
+        QProcess unassociated;
+        QVERIFY(start(selected, u":72"_s));
+        QVERIFY(start(otherSession, u":73"_s));
+        QVERIFY(start(unassociated, u":72"_s));
+
+        const auto pid = [](const QProcess &process) { return QString::number(process.processId()); };
+        About::AppMemory app;
+        const auto expectedExe = QFileInfo(executable).canonicalFilePath();
+        app.pids = {pid(selected), pid(otherSession), pid(unassociated)};
+        for (const auto &id : app.pids) app.controlExecutables.insert(id, expectedExe);
+        const auto confirmed = About::prepareEndTask(app, {pid(selected), pid(otherSession)}, "DISPLAY", ":72");
+        QCOMPARE(About::endTargetCount(*confirmed), 1);
+
+        // An old confirmation cannot pick up a replacement process.
+        selected.kill();
+        QVERIFY(selected.waitForFinished());
+        QVERIFY(start(selected, u":72"_s));
+        const auto expired = About::endTask(*confirmed);
+        QCOMPARE(expired.ended, 0);
+        QCOMPARE(expired.failed, 0);
+
+        app.pids.insert(pid(selected));
+        app.controlExecutables.insert(pid(selected), expectedExe);
+        const auto fresh = About::prepareEndTask(app, {pid(selected), pid(otherSession)}, "DISPLAY", ":72");
+        const auto ended = About::endTask(*fresh);
+        QCOMPARE(ended.ended, 1);
+        QCOMPARE(ended.failed, 0);
+        QVERIFY(selected.waitForFinished());
+        for (auto *process : {&otherSession, &unassociated}) {
+            QCOMPARE(process->state(), QProcess::Running);
+            process->kill();
+            QVERIFY(process->waitForFinished());
+        }
+    }
+
     void refreshAndFocus()
     {
         QLocale::setDefault(QLocale::c());

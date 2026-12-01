@@ -40,6 +40,7 @@ EOF
     "$project/plasma/build-global-menu.sh" "$root/prebuilt/global-menu" > /dev/null
     cmake -S "$project/apps/about-this-computer" -B "$root/about-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF > /dev/null
     cmake --build "$root/about-build" > /dev/null
+    install -Dm755 "$root/about-build/libplatinum-about-tasks.so" "$root/prebuilt/about/libplatinum-about-tasks.so"
     install -Dm755 "$root/about-build/about-this-computer" "$root/prebuilt/about/about-this-computer"
     "$project/icons/build-whitesur-lavender.sh" "${M9_WHITESUR_UPSTREAM:-$(dirname "$project")/WhiteSur-icon-theme}" "$root/prebuilt/icons" > /dev/null
     rm -f "$root/prebuilt/icons"/WhiteSur-lavender{,-light}/.macos9-whitesur-lavender-build

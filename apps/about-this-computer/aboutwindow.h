@@ -3,17 +3,26 @@
 #include "systemdata.h"
 
 #include <QFutureWatcher>
+#include <QModelIndex>
 #include <QWidget>
 
+#include <memory>
+
+class QAction;
 class QGridLayout;
 class QLabel;
+class QMenuBar;
 class QShowEvent;
 class QTimer;
 class QTreeView;
 
+class QAbstractItemModel;
+namespace About { struct WindowTasks; }
+
 namespace About
 {
 class ApplicationMemoryModel;
+struct EndTargets;
 
 class AboutWindow : public QWidget
 {
@@ -32,6 +41,15 @@ private:
         MemorySnapshot memory;
     };
 
+    void createMenus();
+    void toggleMenuBar();
+    void takeScreenshot();
+    void updateApplicationActions();
+    const AppMemory *selectedApplication() const;
+    QModelIndexList applicationWindows(const AppMemory &app) const;
+    void closeSelectedApplication();
+    void endSelectedApplication();
+    void confirmEndTask(const QString &name, std::shared_ptr<const EndTargets> targets);
     void refresh();
     void updateSampling();
     void scheduleLayout();
@@ -45,6 +63,14 @@ private:
     QFutureWatcher<Refresh> m_watcher;
     bool m_refreshActive = false;
     bool m_layoutPending = false;
+    QMenuBar *m_menuBar = nullptr;
+    QList<QAction *> m_menus;
+    bool m_menuShown = true;
+    QAction *m_closeApplication = nullptr;
+    QAction *m_endTask = nullptr;
+    WindowTasks *m_taskPlugin = nullptr;
+    QAbstractItemModel *m_tasks = nullptr;
+    bool m_endingTask = false;
     QTimer *m_timer = nullptr;
     QLabel *m_penguin;
     QGridLayout *m_fields;

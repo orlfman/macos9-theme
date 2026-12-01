@@ -40,6 +40,9 @@ struct AppMemory {
     QString icon;
     std::optional<quint64> kib;
     bool partial = false;
+    QSet<QString> pids;
+    QHash<QString, QString> scopes;
+    QHash<QString, QString> controlExecutables; // Verified executable by PID for unscoped processes.
 };
 
 struct MemorySnapshot {
@@ -50,6 +53,7 @@ struct MemorySnapshot {
     QList<AppMemory> apps;
 };
 
+QString normalizedProcessExe(QString target);
 SystemPaths systemPaths();
 MachineInfo readMachineInfo(const SystemPaths &paths, std::stop_token stop = {});
 MemorySnapshot readMemory(const SystemPaths &paths, const QString &prettyName, std::stop_token stop = {});

@@ -355,6 +355,8 @@ else
         fi
         about_artifact=$build/about/about-this-computer
     fi
+    about_tasks=${about_artifact%/*}/libplatinum-about-tasks.so
+    [[ -s $about_tasks ]] || die "the About This Computer task plugin is missing; nothing was installed"
     [[ -s $about_artifact && -x $about_artifact ]] ||
         die "the About This Computer executable is missing; nothing was installed"
     # Encode the executable as a single argument in the desktop entry.
@@ -538,6 +540,7 @@ place_file "$here/scripts/global_menu_layout.py" "$global_menu_helper" 644
 place_file "$build/global-menu/runtime.json" "$global_menu_stamp" 644
 place_file "$build/global-menu/plasma_applet_platinum.globalmenu.mo" "$global_menu_catalog" 644
 say "Installed Platinum Global Menu into $global_menu_plugins"
+place_file "${about_tasks:-}" "$libdir/libplatinum-about-tasks.so" 644
 place_file "${about_artifact:-}" "$about_binary" 755
 place_file "$build/platinum.about.desktop" "$about_launcher" 644
 say "Installed About This Computer in the Applications menu under System"

@@ -1,9 +1,16 @@
 #include "aboutwindow.h"
+#include "appcontrol.h"
 
 #include <KIconLoader>
+#include "windowtasks.h"
+#include <QPluginLoader>
+#include <QUuid>
 
 #include <QAbstractTableModel>
 #include <QApplication>
+#include <QDateTime>
+#include <QDesktopServices>
+#include <QDir>
 #include <QEvent>
 #include <QFileInfo>
 #include <QFontMetrics>
@@ -13,10 +20,15 @@
 #include <QIcon>
 #include <QLabel>
 #include <QLocale>
+#include <QMenuBar>
+#include <QMessageBox>
 #include <QPainter>
+#include <QPushButton>
 #include <QSizeGrip>
+#include <QStandardPaths>
 #include <QStyleOptionProgressBar>
 #include <QStyledItemDelegate>
+#include <QFile>
 #include <QTimer>
 #include <QTreeView>
 #include <QVBoxLayout>
@@ -26,6 +38,7 @@
 #include <algorithm>
 #include <limits>
 #include <numeric>
+#include <unistd.h>
 
 using namespace Qt::StringLiterals;
 
@@ -237,6 +250,8 @@ public:
         return {};
     }
 
+    const AppMemory &appAt(int row) const { return m_rows.at(row); }
+
     void update(QList<AppMemory> rows, std::optional<quint64> total)
     {
         QSet<QString> ids;
@@ -381,7 +396,7 @@ AboutWindow::AboutWindow(SystemPaths paths)
     m_apps->setItemsExpandable(false);
     m_apps->setUniformRowHeights(true);
     m_apps->setAlternatingRowColors(true);
-    m_apps->setSelectionMode(QAbstractItemView::NoSelection);
+    m_apps->setSelectionMode(QAbstractItemView::SingleSelection);
     m_apps->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_apps->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_apps->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
@@ -396,6 +411,9 @@ AboutWindow::AboutWindow(SystemPaths paths)
     header->setSectionResizeMode(Share, QHeaderView::Fixed);
     body->addWidget(m_apps, 1);
     body->addWidget(new QSizeGrip(this), 0, Qt::AlignTrailing);
+    createMenus();
+    connect(m_apps->selectionModel(), &QItemSelectionModel::selectionChanged,
+            this, &AboutWindow::updateApplicationActions);
     setFocusPolicy(Qt::StrongFocus);
     setFocus(Qt::OtherFocusReason);
 
@@ -408,6 +426,252 @@ AboutWindow::AboutWindow(SystemPaths paths)
     }
     updateLayout();
     resize(width(), 330);
+}
+
+void AboutWindow::createMenus()
+{
+    m_menuBar = new QMenuBar(this);
+    layout()->setMenuBar(m_menuBar);
+
+    auto *file = m_menuBar->addMenu(tr("&File"));
+    file->addAction(tr("Preferences"))->setEnabled(false);
+    auto *quit = file->addAction(tr("Quit"), QKeySequence(QKeySequence::Quit), this, &QWidget::close);
+    addAction(quit);
+
+    auto *edit = m_menuBar->addMenu(tr("&Edit"));
+    m_closeApplication = edit->addAction(tr("Close Selected Application"), this, &AboutWindow::closeSelectedApplication);
+    m_endTask = edit->addAction(tr("End Task"), this, &AboutWindow::endSelectedApplication);
+    m_closeApplication->setEnabled(false);
+    m_endTask->setEnabled(false);
+
+    auto *view = m_menuBar->addMenu(tr("&View"));
+    view->addAction(tr("Take Screenshot"), this, [this] {
+        QTimer::singleShot(0, this, &AboutWindow::takeScreenshot);
+    });
+    auto *toggle = view->addAction(tr("Hide Menu Bar"), QKeySequence(Qt::CTRL | Qt::Key_M),
+                                   this, &AboutWindow::toggleMenuBar);
+    addAction(toggle);
+
+    auto *help = m_menuBar->addMenu(tr("&Help"));
+    help->addAction(tr("GitHub Repository"), this, [this] {
+        const auto address = u"https://github.com/orlfman/macos9-theme"_s;
+        if (!QDesktopServices::openUrl(QUrl(address))) {
+            QMessageBox::information(this, tr("GitHub Repository"), address);
+        }
+    });
+
+    m_menus = m_menuBar->actions();
+}
+
+void AboutWindow::toggleMenuBar()
+{
+    m_menuShown = !m_menuShown;
+    // Removing the top-level actions also updates the exported Plasma menu.
+    for (auto *action : m_menus) {
+        if (m_menuShown) {
+            m_menuBar->addAction(action);
+        } else {
+            m_menuBar->removeAction(action);
+        }
+    }
+    m_menuBar->setVisible(m_menuShown);
+    scheduleLayout();
+}
+
+void AboutWindow::takeScreenshot()
+{
+    const auto image = grab().toImage();
+    const auto directory = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+    const auto prefix = u"About This Computer %1 "_s.arg(QDateTime::currentDateTime().toString(u"yyyy-MM-dd HH-mm-ss"_s));
+    using SaveResult = std::pair<QString, QString>;
+    auto *watcher = new QFutureWatcher<SaveResult>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, directory] {
+        const auto [path, error] = watcher->result();
+        watcher->deleteLater();
+        auto *message = new QMessageBox(error.isEmpty() ? QMessageBox::Information : QMessageBox::Warning,
+            tr("Take Screenshot"), QString(), QMessageBox::Ok, this);
+        message->setTextFormat(Qt::PlainText);
+        message->setText(error.isEmpty() ? tr("Saved screenshot to %1").arg(path)
+                                        : tr("Could not save a screenshot in %1.\n%2").arg(directory, error));
+        message->setAttribute(Qt::WA_DeleteOnClose);
+        message->open();
+    });
+    watcher->setFuture(QtConcurrent::run([image, directory, prefix]() -> SaveResult {
+        if (directory.isEmpty()) {
+            return {{}, tr("The Pictures directory is unavailable.")};
+        }
+        if (!QDir().mkpath(directory)) {
+            return {{}, tr("The Pictures directory could not be created.")};
+        }
+        QFile file(QDir(directory).filePath(prefix + QUuid::createUuid().toString(QUuid::WithoutBraces) + u".png"_s));
+        if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+            return {{}, file.errorString()};
+        }
+        if (!image.save(&file, "PNG") || !file.flush()) {
+            const auto error = file.error() == QFileDevice::NoError ? tr("PNG encoding failed.") : file.errorString();
+            file.close();
+            QFile::remove(file.fileName());
+            return {{}, error};
+        }
+        const auto path = file.fileName();
+        file.close();
+        if (file.error() != QFileDevice::NoError) {
+            const auto error = file.errorString();
+            QFile::remove(path);
+            return {{}, error};
+        }
+        return {path, {}};
+    }));
+}
+
+const AppMemory *AboutWindow::selectedApplication() const
+{
+    const auto rows = m_apps->selectionModel()->selectedRows();
+    if (rows.isEmpty()) {
+        return nullptr;
+    }
+    const auto &app = m_model->appAt(rows.front().row());
+    if (app.id.isEmpty() || app.id == u"platinum.about"_s || m_paths.root != u"/"_s) {
+        return nullptr;
+    }
+    return &app;
+}
+
+QModelIndexList AboutWindow::applicationWindows(const AppMemory &app) const
+{
+    QModelIndexList windows;
+    if (!m_tasks) {
+        return windows;
+    }
+    for (int row = 0; row < m_tasks->rowCount(); ++row) {
+        const auto index = m_tasks->index(row, 0);
+        const auto pid = index.data(m_taskPlugin->pid).toUInt();
+        if (pid > 1 && pid != uint(getpid()) && app.pids.contains(QString::number(pid))
+            && index.data(m_taskPlugin->appId).toString() == app.id) {
+            windows.append(index);
+        }
+    }
+    return windows;
+}
+
+void AboutWindow::updateApplicationActions()
+{
+    const auto *app = m_timer && m_timer->isActive() ? selectedApplication() : nullptr;
+    if (!app && m_tasks) {
+        m_tasks->disconnect(this);
+        m_tasks->deleteLater();
+        m_tasks = nullptr;
+    }
+    if (app && !m_tasks) {
+        if (!m_taskPlugin) {
+            QPluginLoader loader(QCoreApplication::applicationDirPath() + u"/libplatinum-about-tasks.so"_s);
+            m_taskPlugin = qobject_cast<WindowTasks *>(loader.instance());
+            if (!m_taskPlugin) {
+                qWarning() << loader.errorString();
+                return;
+            }
+        }
+        m_tasks = m_taskPlugin->create(this);
+        connect(m_tasks, &QAbstractItemModel::rowsInserted, this, &AboutWindow::updateApplicationActions);
+        connect(m_tasks, &QAbstractItemModel::rowsRemoved, this, &AboutWindow::updateApplicationActions);
+        connect(m_tasks, &QAbstractItemModel::dataChanged, this,
+                [this](const QModelIndex &, const QModelIndex &, const QList<int> &roles) {
+            if (roles.isEmpty() || roles.contains(m_taskPlugin->pid) || roles.contains(m_taskPlugin->appId)
+                || roles.contains(m_taskPlugin->closable)) {
+                updateApplicationActions();
+            }
+        });
+        connect(m_tasks, &QAbstractItemModel::modelReset, this, &AboutWindow::updateApplicationActions);
+    }
+    const auto windows = app ? applicationWindows(*app) : QModelIndexList();
+    m_closeApplication->setEnabled(!m_endingTask && std::ranges::any_of(windows, [this](const auto &index) {
+        return index.data(m_taskPlugin->closable).toBool();
+    }));
+    m_endTask->setEnabled(!m_endingTask && app && std::ranges::any_of(windows, [this, app](const auto &index) {
+        const auto pid = index.data(m_taskPlugin->pid).toString();
+        return app->controlExecutables.contains(pid) || app->scopes.contains(pid);
+    }));
+}
+
+void AboutWindow::closeSelectedApplication()
+{
+    if (const auto *app = selectedApplication()) {
+        for (const auto &window : applicationWindows(*app)) {
+            if (window.data(m_taskPlugin->closable).toBool()) {
+                m_taskPlugin->closeWindow(m_tasks, window);
+            }
+        }
+    }
+}
+
+void AboutWindow::endSelectedApplication()
+{
+    const auto *app = selectedApplication();
+    if (!app || m_endingTask) {
+        return;
+    }
+    QSet<QString> pids;
+    for (const auto &window : applicationWindows(*app)) {
+        pids.insert(window.data(m_taskPlugin->pid).toString());
+    }
+
+    const QByteArray key = QGuiApplication::platformName().startsWith(u"wayland"_s) ? "WAYLAND_DISPLAY" : "DISPLAY";
+    const auto display = graphicalDisplay(key, key + '=' + qgetenv(key) + '\0'
+                                          + "XDG_RUNTIME_DIR=" + qgetenv("XDG_RUNTIME_DIR"));
+    m_endingTask = true;
+    updateApplicationActions();
+    auto *watcher = new QFutureWatcher<std::shared_ptr<const EndTargets>>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, name = app->name] {
+        const auto targets = watcher->result();
+        watcher->deleteLater();
+        if (hasEndTargets(*targets)) {
+            confirmEndTask(name, targets);
+            return;
+        }
+        auto *message = new QMessageBox(QMessageBox::Information, tr("End Task"), QString(), QMessageBox::Ok, this);
+        message->setTextFormat(Qt::PlainText);
+        message->setText(tr("No running processes for %1 could be verified in this session.").arg(name));
+        message->setAttribute(Qt::WA_DeleteOnClose);
+        message->open();
+        m_endingTask = false;
+        updateApplicationActions();
+    });
+    watcher->setFuture(QtConcurrent::run(prepareEndTask, *app, pids, key, display));
+}
+
+void AboutWindow::confirmEndTask(const QString &name, std::shared_ptr<const EndTargets> targets)
+{
+    auto *confirm = new QMessageBox(QMessageBox::Warning, tr("End Task"), QString(),
+                                    QMessageBox::Cancel, this);
+    confirm->setAttribute(Qt::WA_DeleteOnClose);
+    confirm->setTextFormat(Qt::PlainText);
+    confirm->setText(tr("End %1?\n\nAll verified instances will be forced to quit. Unsaved work may be lost.").arg(name));
+    auto *end = confirm->addButton(tr("End Task"), QMessageBox::DestructiveRole);
+    confirm->setDefaultButton(QMessageBox::Cancel);
+    connect(confirm, &QDialog::finished, this, [this, confirm, end, targets] {
+        if (confirm->clickedButton() != end) {
+            m_endingTask = false;
+            updateApplicationActions();
+            return;
+        }
+        auto *watcher = new QFutureWatcher<EndResult>(this);
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
+            const auto result = watcher->result();
+            watcher->deleteLater();
+            if (result.failed) {
+                QMessageBox::warning(this, tr("End Task"),
+                    tr("Termination requested for %1 processes. Could not end %2 processes.")
+                        .arg(result.ended).arg(result.failed));
+            } else if (!result.ended) {
+                QMessageBox::information(this, tr("End Task"), tr("The verified processes have already exited."));
+            }
+            m_endingTask = false;
+            updateApplicationActions();
+            refresh();
+        });
+        watcher->setFuture(QtConcurrent::run([targets] { return endTask(*targets); }));
+    });
+    confirm->open();
 }
 
 AboutWindow::~AboutWindow()
@@ -472,10 +736,14 @@ void AboutWindow::updateSampling()
     if (isVisible() && !isMinimized() && exposed) {
         if (!m_timer->isActive()) {
             m_timer->start();
+            updateApplicationActions();
             refresh();
         }
     } else {
         m_timer->stop();
+        if (m_tasks) {
+            updateApplicationActions();
+        }
         m_stop.request_stop();
     }
 }
@@ -593,7 +861,16 @@ void AboutWindow::updateDisplay()
         swapDetails = u"<qt>"_s + breakdown.join(u"<br>"_s) + u"</qt>"_s;
     }
     m_swap->setToolTip(swapDetails);
+    const auto selected = m_apps->selectionModel()->selectedRows();
+    const QPersistentModelIndex previous = selected.isEmpty() ? QModelIndex() : selected.front();
     m_model->update(std::move(result.memory.apps), memory.total);
+    if (!selected.isEmpty() && !previous.isValid()) {
+        // The view can advance to the next row when the selected app exits.
+        m_apps->selectionModel()->clearSelection();
+    }
+    if (m_tasks) {
+        updateApplicationActions();
+    }
     scheduleLayout();
 }
 }

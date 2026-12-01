@@ -203,6 +203,7 @@ targets=(
     "file	$global_menu_helper"
     "file	$global_menu_stamp"
     "file	$global_menu_catalog"
+    "file	$libdir/libplatinum-about-tasks.so"
     "file	$about_binary"
     "file	$about_launcher"
     "file	$env_script"

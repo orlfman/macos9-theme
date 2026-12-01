@@ -4,6 +4,9 @@ Written 2026-11-26 by Claude Code (Opus 5.5) at the user's request. The user
 prefers this and the Control Strip over a fake window shade (KWin removed
 shading on Wayland in 2025).
 
+The [menu bar plan](ABOUT-THIS-COMPUTER-MENU-PLAN.md) covers window controls,
+PNG capture, and Ctrl+M.
+
 ## Standalone build
 
 The first C++ Qt 6 Widgets build has the Tux and distro header, a three-column

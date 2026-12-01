@@ -251,6 +251,8 @@ void SystemDataTest::processFallback()
     QCOMPARE(apps[0].kib, 400);
     QCOMPARE(apps[2].id, u"terminal"_s);
     QCOMPARE(apps[2].kib, 600);
+    QCOMPARE(apps[0].controlExecutables.value(u"304"_s), u"/fixture/editor"_s);
+    QCOMPARE(apps[2].controlExecutables.keys(), QStringList{u"301"_s});
 }
 
 void SystemDataTest::systemdAppInventory()

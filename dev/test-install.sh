@@ -42,6 +42,7 @@ EOF
     "$project/plasma/build-global-menu.sh" "$root/prebuilt/global-menu" > /dev/null
     cmake -S "$project/apps/about-this-computer" -B "$root/about-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF > /dev/null
     cmake --build "$root/about-build" > /dev/null
+    install -Dm755 "$root/about-build/libplatinum-about-tasks.so" "$root/prebuilt/about/libplatinum-about-tasks.so"
     install -Dm755 "$root/about-build/about-this-computer" "$root/prebuilt/about/about-this-computer"
     upstream_src="${M9_WHITESUR_UPSTREAM:-$(dirname "$project")/WhiteSur-icon-theme}"
     mkdir -p "$root/prebuilt-real/icons" "$root/prebuilt/icons"
@@ -269,7 +270,7 @@ check "the Kwi and Konsole palette is installed byte for byte" cmp \
 check "the Kate theme is installed byte for byte" cmp "$project/extras/kate/PlatinumLavender.theme" "$kate_theme"
 check "the global theme bundles the Platinum palette byte for byte" cmp \
     "$project/colors/Platinum.colors" "$data/plasma/look-and-feel/platinum.desktop/contents/colors"
-check "the record lists the 31 targets" test "$(grep -cE '^(file|dir|link)	' "$state/installed")" -eq 31
+check "the record lists the 32 targets" test "$(grep -cE '^(file|dir|link)	' "$state/installed")" -eq 32
 check "Kirigami's plugin link for the Qt Quick style points at KDE's" \
     bash -c "[[ \$(readlink '$home/.local/lib/macos9-theme/style/kf6/kirigami/platform/Platinum.so') == */kf6/kirigami/platform/org.kde.desktop.so ]]"
 check "the applet and translation are installed byte for byte" bash -c '
@@ -278,6 +279,7 @@ check "the applet and translation are installed byte for byte" bash -c '
 ' _ "$M9_PREBUILT" "$home" "$data"
 check "About This Computer executable is installed byte for byte" cmp \
     "$M9_PREBUILT/about/about-this-computer" "$home/.local/lib/macos9-theme/platinum-about"
+check "About task plugin is installed byte for byte" cmp "$M9_PREBUILT/about/libplatinum-about-tasks.so" "$home/.local/lib/macos9-theme/libplatinum-about-tasks.so"
 check "About This Computer is executable" test -x "$home/.local/lib/macos9-theme/platinum-about"
 check "the About This Computer launcher has the requested label" grep -Fxq \
     'Name=About This Computer' "$data/applications/platinum.about.desktop"
@@ -308,8 +310,8 @@ else
     echo "skip    the installed style plugin loads (build dev/build/styleshot first: dev/check-style.sh)"
 fi
 check "a second plain install exits 0" run install-2 "$project/install.sh"
-check "the record still lists 31 targets, nothing moved aside" \
-    bash -c "[[ \$(grep -cE '^(file|dir|link)	' '$state/installed') -eq 31 ]] && ! grep -q '^displaced' '$state/installed'"
+check "the record still lists 32 targets, nothing moved aside" \
+    bash -c "[[ \$(grep -cE '^(file|dir|link)	' '$state/installed') -eq 32 ]] && ! grep -q '^displaced' '$state/installed'"
 
 check "--apply exits 0" run apply env QT_PLUGIN_PATH="$plugins/style:$plugins/decoration" "$project/install.sh" --apply
 check "--apply preserves automatic switching and both assigned themes" bash -c '
@@ -358,6 +360,7 @@ check "uninstall --dry-run shows the restore" grep -q "would put back" "$root/$n
 check "uninstall --dry-run keeps About This Computer" test -x "$home/.local/lib/macos9-theme/platinum-about"
 check "uninstall exits 0" run uninstall "$project/uninstall.sh"
 check "uninstall removes the About This Computer executable" test ! -e "$home/.local/lib/macos9-theme/platinum-about"
+check "uninstall removes the About task plugin" test ! -e "$home/.local/lib/macos9-theme/libplatinum-about-tasks.so"
 check "uninstall removes the About This Computer entry" test ! -e "$data/applications/platinum.about.desktop"
 check "uninstall put every config and GTK file back (incl. absent ones)" same "$seed" "$(config_state)"
 check "  which takes the libadwaita import out" bash -c "! grep -qF 'macos9-theme: Platinum for libadwaita' '$config/gtk-4.0/gtk.css'"

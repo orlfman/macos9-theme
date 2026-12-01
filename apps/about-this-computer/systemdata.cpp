@@ -288,22 +288,38 @@ void collectPids(const QString &path, QSet<QString> &pids)
 }
 
 void cgroupApps(const QDir &slice, const DesktopFiles &files, ProcessGroups &groups,
-                QSet<QString> &unmatched, QSet<QString> &excluded)
+                QSet<QString> &unmatched, QSet<QString> &excluded,
+                QHash<QString, QString> &scopes, const QString &cgroupRoot)
 {
     for (const auto &unit : slice.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks)) {
         const auto root = slice.filePath(unit);
         const bool ignored = excludedUnit(unit);
         if (!ignored && unit.endsWith(u".slice"_s)) {
-            cgroupApps(QDir(root), files, groups, unmatched, excluded);
+            cgroupApps(QDir(root), files, groups, unmatched, excluded, scopes, cgroupRoot);
             continue;
         }
         const auto id = ignored ? std::nullopt : appId(unit, files);
-        auto &pids = !id ? excluded : (id->isEmpty() ? unmatched : groups[*id]);
+        QSet<QString> pids;
         collectPids(root, pids);
         QDirIterator children(root, QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks,
                               QDirIterator::Subdirectories);
         while (children.hasNext()) {
             collectPids(children.next(), pids);
+        }
+        if (!id) {
+            excluded.unite(pids);
+        } else if (id->isEmpty()) {
+            unmatched.unite(pids);
+        } else {
+            const auto scope = root.mid(cgroupRoot.size());
+            for (const auto &pid : pids) {
+                if (scopes.contains(pid)) {
+                    scopes[pid].clear();
+                } else {
+                    scopes.insert(pid, scope);
+                }
+            }
+            groups[*id].unite(pids);
         }
     }
 }
@@ -353,11 +369,7 @@ ProcessStat processStat(const QDir &process)
 
 QString processExe(const QDir &process)
 {
-    auto exe = QFileInfo(process.filePath(u"exe"_s)).symLinkTarget();
-    if (exe.endsWith(u" (deleted)"_s)) {
-        exe.chop(QStringView(u" (deleted)").size());
-    }
-    return exe;
+    return normalizedProcessExe(QFileInfo(process.filePath(u"exe"_s)).symLinkTarget());
 }
 
 QString wrapperDirectory(const QString &exe)
@@ -502,6 +514,14 @@ QString plasmaVersion(const SystemPaths &paths, std::stop_token stop)
     const auto prefix = u"plasmashell "_s;
     return output.startsWith(prefix) ? output.mid(prefix.size()) : QString();
 }
+}
+
+QString normalizedProcessExe(QString exe)
+{
+    if (exe.endsWith(u" (deleted)"_s)) {
+        exe.chop(QStringView(u" (deleted)").size());
+    }
+    return exe;
 }
 
 QString SystemPaths::path(const QString &relative) const
@@ -728,7 +748,9 @@ MemorySnapshot MemoryCollector::read(const QString &prettyName, std::stop_token 
     QSet<QString> unmatched;
     QSet<QString> excluded;
     ProcessGroups groups;
-    cgroupApps(QDir(userManager.filePath(u"app.slice"_s)), m_files, groups, unmatched, excluded);
+    QHash<QString, QString> scopes;
+    cgroupApps(QDir(userManager.filePath(u"app.slice"_s)), m_files, groups, unmatched, excluded,
+               scopes, paths.path(u"sys/fs/cgroup"_s));
     const bool needsProcessIndex = fallback || !unmatched.isEmpty();
     if (needsProcessIndex && !ensureProcessIndex(stop)) {
         return {};
@@ -757,7 +779,11 @@ MemorySnapshot MemoryCollector::read(const QString &prettyName, std::stop_token 
         if (group->isEmpty() || entry == m_entries.cend() || entry->name.isEmpty()) {
             continue;
         }
-        AppMemory row{group.key(), entry->name, entry->icon, std::nullopt};
+        AppMemory row{group.key(), entry->name, entry->icon, std::nullopt, false, {}, {}, {}};
+        const bool uniqueLauncher = needsProcessIndex && QDir::isAbsolutePath(entry->exe)
+            && m_launchers.value(entry->exe).size() == 1;
+        const bool uniqueDirectory = uniqueLauncher && !entry->wrapperDir.isEmpty()
+            && m_wrapperDirs.value(entry->wrapperDir).size() == 1;
         for (const auto &pid : *group) {
             if (stop.stop_requested()) {
                 return {};
@@ -766,7 +792,18 @@ MemorySnapshot MemoryCollector::read(const QString &prettyName, std::stop_token 
                 continue;
             }
             sampled.insert(pid);
+            row.pids.insert(pid);
             const QDir process(paths.path(u"proc/"_s + pid));
+            const auto scope = scopes.value(pid);
+            if (!scope.isEmpty()) {
+                row.scopes.insert(pid, scope);
+            } else if (uniqueLauncher) {
+                const auto executable = processExe(process);
+                if (executable == entry->exe || (uniqueDirectory && !executable.isEmpty()
+                    && QFileInfo(executable).absolutePath() == entry->wrapperDir)) {
+                    row.controlExecutables.insert(pid, executable);
+                }
+            }
             const auto pss = readFileInto(process.filePath(u"smaps_rollup"_s), m_readBuffer)
                 ? parsePss(m_readBuffer) : PssReading{};
             if (pss.pss) {
@@ -790,7 +827,7 @@ MemorySnapshot MemoryCollector::read(const QString &prettyName, std::stop_token 
         const auto used = *result.total - std::min(*result.total, *result.available);
         system = used - std::min(used, appNonFileTotal);
     }
-    result.apps.append({{}, prettyName, {}, system, partial});
+    result.apps.append({{}, prettyName, {}, system, partial, {}, {}, {}});
     std::ranges::sort(result.apps, [](const auto &left, const auto &right) {
         const int order = QString::localeAwareCompare(left.name, right.name);
         return order == 0 ? left.id < right.id : order < 0;
