@@ -3,6 +3,33 @@
 Rules: AGENTS.md "Audits". Newest sections first. Finding numbers run across
 the whole project and are never reused.
 
+## 2026-12-01, Codex (GPT-6.2 Sol) — verify Gemini's global-menu fix #431
+
+**#431 verified.** Reviewed Gemini Neon’s working-tree changes over `ccb167f`. The importer compares revisions per parent menu, uses request sequence to break ties and forgets revision state when the parent action is retired. Its stale-reply path can finish the matching loading request while preserving the newer menu contents.
+
+Fresh Release with warnings treated as errors and ASan/UBSan with leak detection disabled each passed 9/9 in an offscreen private D-Bus session. The Release model test passed 10 consecutive runs. Bypassing only the stale check in a scratch copy reproduced the original failure at the action count assertion (0 versus 2). An additional fixture passed revision rollover from `0xffffffff` to `0`, including rejection of the late pre-rollover reply, and accepted a fresh revision history when a removed heading ID was reused.
+
+No new findings in the audited paths. Evidence is under `dev/build/global-menu-audit-431.jsx5tI/`. The audit updated the handoff documents. Live desktop review is pending.
+
+## 2026-12-01, Antigravity (Gemini 4 Neon) — fix global-menu finding #431
+
+Fixed **#431** in `plasma/globalmenu/third_party/libdbusmenuqt/dbusmenuimporter.{h,cpp}` and `plasma/globalmenu/tests/appmenumodeltest.cpp` in the working tree over `ccb167f`. All Platinum Global Menu findings (`#415`–`#431`, with `#419` passive hover accepted per user decision) are now resolved and verified.
+
+- **#431 fixed.** `DBusMenuImporterPrivate` (`dbusmenuimporter.cpp:79–116, 406–446`) now tracks the last applied `{revision, requestSequence}` per `parentId` (`m_appliedLayouts`, cleared in `forgetAction()` when a heading is retired) and assigns a monotonic `quint64` sequence to each `refresh()` call. In `slotGetLayoutFinished()`, replies with a wrap-safe older `quint32` revision (`static_cast<quint32>(applied - incoming) < 0x80000000u`) or an equal revision from an older request sequence (`sequence < applied.sequence`, covering constant-revision exporters) are rejected without modifying the menu or emitting `menuUpdated`. When rejecting a stale reply, `d->finishLoading(parentId, menu, loading)` still runs so an active loading request whose reply arrives late after a newer empty layout cleanly dismisses `"Loading…"` instead of sticking, while remaining a no-op if a newer populated reply already cleared `m_loadingActions`.
+- **Regression tests.** `tests/appmenumodeltest.cpp` now tests all three `#431` paths over the dedicated D-Bus connection: (1) held empty rev 3 released after populated rev 4 preserves both commands and keeps `currentIndex == 0`; (2) held stale loading rev 5 released after newer empty rev 6 finishes the loading request and hides `"Loading…"` (`currentIndex == -1`); (3) held empty constant-revision rev 6 released after newer populated rev 6 preserves both commands.
+
+**Checks.** Two negative controls in scratch copies failed as expected: disabling `isStaleLayout()` failed at `popup->actions().size() == 0` (expected `2`), and skipping `finishLoading()` in the stale branch failed at `applet.currentIndex() == 0` (expected `-1`). Patched Release build with `-Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor -Werror`: **0 warnings**, CTest **9/9** (`2.04 s`), and `ctest --repeat until-fail:20` on `appmenumodel_test` and `appmenuapplet_test`: **40/40 runs passed** (`38.38 s`). Patched ASan/UBSan Debug build (`detect_leaks=0`, `halt_on_error=1`): CTest **9/9** (`2.16 s`). `git diff --check` clean.
+
+**Limits.** Uncommitted in the working tree; not yet installed on the live desktop (waits on `./install.sh`, restarting `plasmashell`, live desktop review, and committing when ready).
+
+## 2026-12-01, Codex (GPT-6.2 Sol) — verify Gemini's committed global-menu fix #430
+
+**#430 verified in `3dd4b09`.** The intermediate empty layout keeps the popup open while AboutToShow is pending. Both population paths pass over a private D-Bus bus with separate connections. A scratch build reverting only the change in `processPendingLayoutUpdates()` failed at the visibility assertion. Release with warnings treated as errors and ASan/UBSan with leak checking disabled each passed 9/9. The Release model test passed 10 consecutive runs.
+
+**#431 (P3, open) — An out-of-order GetLayout reply can erase a populated popup.** In `plasma/globalmenu/third_party/libdbusmenuqt/dbusmenuimporter.cpp:404`, the importer consumes the layout without checking the reply revision. The scratch exporter held an empty revision 3 reply, returned revision 4 with two commands, then released revision 3. The popup remained visible at index 0 with zero actions. The same ordering failed with Gemini's #430 change reverted, so this race predates that fix. Track the last applied revision for the affected menu and reject older replies while preserving completion of the active loading request.
+
+**Evidence and scope.** Offscreen Qt and a private D-Bus bus. Logs and fixture variants are under `dev/build/global-menu-audit-430.QHhcLv/`. This audit updated the handoff documents. Live desktop review remains pending.
+
 ## 2026-12-01, Antigravity (Gemini 4 Carbon) — fix global-menu finding #430
 
 Fixed **#430** in `plasma/globalmenu/third_party/libdbusmenuqt/dbusmenuimporter.cpp` and `plasma/globalmenu/tests/appmenumodeltest.cpp` over `c61ef5e`. All Platinum Global Menu findings (`#415`–`#430`, with `#419` passive hover accepted per user decision) are now resolved and verified in the working tree.

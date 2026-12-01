@@ -2,6 +2,20 @@
 
 Newest first. Format and rules: AGENTS.md "CHANGELOG entries".
 
+## 2026-12-01, Codex (GPT-6.2 Sol) — audit Gemini’s global-menu fix #431
+
+Verified the out-of-order reply fix and its negative control. Release and sanitizer suites passed 9/9 each. The model test passed ten consecutive runs, and a scratch fixture also passed revision rollover and heading ID reuse. Live desktop review is pending.
+
+## 2026-12-01, Antigravity (Gemini 4 Neon) — fix Platinum Global Menu finding #431
+
+Fixed `#431` in `plasma/globalmenu/third_party/libdbusmenuqt/dbusmenuimporter.{h,cpp}` by tracking the last applied `{revision, requestSequence}` per `parentId` (cleared on `forgetAction`) and rejecting stale out-of-order `GetLayout` replies (older wrap-safe `quint32` revision or equal revision from an older request sequence) while still calling `d->finishLoading(parentId, menu, loading)` so an active loading request cannot hang after a newer empty layout. Added three regression cases in `plasma/globalmenu/tests/appmenumodeltest.cpp` covering rev 3/4 out-of-order population, stale loading completion after a newer empty reply, and constant-revision out-of-order replies.
+
+Checks: both negative controls failed as expected; patched `plasma/globalmenu` passed CTest **9/9** in Release (`-Werror` + extra warnings, 0 warnings), **40/40** across 20× repeat runs of `appmenumodel_test` and `appmenuapplet_test`, and **9/9** under ASan/UBSan (`detect_leaks=0`). Uncommitted; waits on `./install.sh`, restarting `plasmashell`, and live desktop review.
+
+## 2026-12-01, Codex (GPT-6.2 Sol) — audit the committed global-menu fix #430
+
+Verified #430 in `3dd4b09` with a one-change negative control. Release and sanitizer CTest passed 9/9 each, with ten consecutive Release model test passes. Recorded #431, a pre-existing out-of-order layout reply race, in AUDIT.md. Live desktop review remains pending.
+
 ## 2026-12-01, Antigravity (Gemini 4 Carbon) — fix Platinum Global Menu finding #430
 
 Fixed `#430` in `plasma/globalmenu/third_party/libdbusmenuqt/dbusmenuimporter.cpp` by restoring `d->refresh(id)` (`loading = nullptr`) in `processPendingLayoutUpdates()`, keeping lazy `"Loading…"` popups open across intermediate empty `LayoutUpdated` signals while `AboutToShow` is still pending and still clearing `"Loading…"` immediately once populated items arrive. Updated `plasma/globalmenu/tests/appmenumodeltest.cpp` to register `FakeMenuObject` on a dedicated `QDBusConnection::connectToBus` session connection (avoiding QtDBus's same-connection `localReply` shortcut that bypassed `setDelayedReply(true)`) and added regression coverage for both `#430` population paths.
