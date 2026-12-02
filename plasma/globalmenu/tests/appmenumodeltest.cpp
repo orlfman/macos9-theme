@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 ChathurangaBW
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Modified by the Platinum theme on 2026-11-30 and 2026-12-01.
+// Modified by the Platinum theme on 2026-11-30, 2026-12-01 and 2026-12-02.
 
 #include "appmenumodel.h"
 #include "appmenuapplet.h"
@@ -213,6 +213,8 @@ private Q_SLOTS:
     void unknownIdWithoutRenumber_data();
     void unknownIdWithoutRenumber();
     void renumberCost();
+    void renumberEdgeCases_data();
+    void renumberEdgeCases();
 };
 
 void AppMenuModelTest::fallbackApplicationFallback()
@@ -514,8 +516,12 @@ void AppMenuModelTest::fallbackApplicationFallback()
     QCOMPARE(applet.currentIndex(), 0);
 
     QVERIFY(connection.send(staleLoadingRev5));
+    // "Loading…" is finished, not stuck; the open empty menu shows "(Empty)"
+    // like any empty layout (#442) and stays open until closed.
+    QTRY_VERIFY(popup->actions().size() == 1 && popup->actions().constFirst()->text() == QStringLiteral("(Empty)"));
+    QCOMPARE(applet.currentIndex(), 0);
+    popup->hide();
     QTRY_COMPARE(applet.currentIndex(), -1);
-    QVERIFY(!popup->isVisible());
 
     // Out-of-order replies with an unchanged revision (constant-revision exporter)
     // must also preserve the newer request's populated popup (#431).
@@ -1095,8 +1101,24 @@ public:
         }
         if (message.member() == QLatin1String("GetLayout")) {
             ++getLayout;
+            if (int &failures = failGetLayout[key]; failures != 0) {
+                if (failures > 0) {
+                    --failures;
+                }
+                ++getLayoutFailures;
+                connection.send(message.createErrorReply(QStringLiteral("org.freedesktop.DBus.Error.Failed"), QStringLiteral("Simulated GetLayout failure")));
+                return true;
+            }
             DBusMenuLayoutItem root;
             root.id = id;
+            if (key == QLatin1String("root") && invalidRootChildren) {
+                // Malformed layout: a child with the root's ID 0 and a
+                // duplicate unknown ID (#447).
+                DBusMenuLayoutItem zero;
+                zero.id = 0;
+                zero.properties.insert(QStringLiteral("label"), QStringLiteral("Zero"));
+                root.children.append(zero);
+            }
             const QStringList children = key == QLatin1String("root") ? rootChildren : (unfilled.contains(key) ? QStringList() : nodes.value(key).children);
             for (const QString &child : children) {
                 if (removed.contains(child)) {
@@ -1115,12 +1137,32 @@ public:
                 }
                 root.children.append(item);
             }
-            connection.send(message.createReply({QVariant::fromValue(m_revision), QVariant::fromValue(root)}));
+            if (invalidRootChildren && key == QLatin1String("root") && !root.children.isEmpty()) {
+                root.children.append(root.children.constLast());
+            }
+            const QDBusMessage reply = message.createReply({QVariant::fromValue(m_revision), QVariant::fromValue(root)});
+            if (holdGetLayout.contains(key)) {
+                message.setDelayedReply(true);
+                heldReplies.append(reply);
+            } else if (replyDelayMs > 0) {
+                message.setDelayedReply(true);
+                QTimer::singleShot(replyDelayMs, [connection, reply] {
+                    connection.send(reply);
+                });
+            } else {
+                connection.send(reply);
+            }
             return true;
         }
         if (message.member() == QLatin1String("AboutToShow")) {
             ++aboutToShow;
-            connection.send(message.createReply(QVariant(false)));
+            const auto reply = message.createReply(QVariant(false));
+            if (key == holdAboutToShowFor) {
+                message.setDelayedReply(true);
+                heldAboutToShowReply = reply;
+            } else {
+                connection.send(reply);
+            }
             return true;
         }
         if (message.member() == QLatin1String("Event")) {
@@ -1129,6 +1171,12 @@ public:
             connection.send(message.createReply());
             if (name == QLatin1String("opened")) {
                 ++opened;
+                if (!key.isEmpty() && addOnOpen.contains(key)) {
+                    nodes[key].children.append(addOnOpen.take(key)); // Added on "opened".
+                }
+                if (!key.isEmpty() && key == fillOnOpen) {
+                    unfilled.remove(key); // Filled on "opened" without a renumber.
+                }
                 if (!key.isEmpty() && key == renumberOnOpen && unfilled.contains(key)) {
                     if (removeOnOpen) {
                         removed.insert(key);
@@ -1154,6 +1202,27 @@ public:
     // for a folder that became empty.
     QSet<QString> markerless;
     QString renumberOnOpen = QStringLiteral("work");
+    QString fillOnOpen;
+    QHash<QString, QString> addOnOpen;
+    // Remaining simulated GetLayout failures per key; -1 fails every time.
+    QHash<QString, int> failGetLayout;
+    int getLayoutFailures = 0;
+    // GetLayout replies for these keys are held until releaseHeld().
+    QSet<QString> holdGetLayout;
+    QList<QDBusMessage> heldReplies;
+    QString holdAboutToShowFor;
+    QDBusMessage heldAboutToShowReply;
+
+    void releaseHeld()
+    {
+        holdGetLayout.clear();
+        for (const QDBusMessage &reply : std::as_const(heldReplies)) {
+            m_connection.send(reply);
+        }
+        heldReplies.clear();
+    }
+    int replyDelayMs = 0;
+    bool invalidRootChildren = false;
     bool renumberKeepsUnfilled = false;
     bool removeOnOpen = false;
     QList<QPair<int, QString>> events;
@@ -1170,6 +1239,11 @@ private:
     }
 
 public:
+    void addNode(const QString &key, const QString &label, bool submenu = false, const QStringList &children = {})
+    {
+        add(key, label, submenu, children);
+    }
+
     void addFolders(int count)
     {
         for (int i = 0; i < count; ++i) {
@@ -1333,6 +1407,36 @@ void AppMenuModelTest::firefoxRenumberKeepsOpenMenu()
     QVERIFY(folder && folder->isVisible());
     QCOMPARE(heading(1), headings.at(1));
 
+    // A reordered visible menu keeps every item object and stays open (#445).
+    {
+        QList<QPointer<QAction>> before;
+        const auto actions = popup->actions();
+        for (QAction *action : actions) {
+            before.append(action);
+        }
+        QStringList &children = exporter.nodes[QStringLiteral("bookmarks")].children;
+        std::reverse(children.begin(), children.end());
+        exporter.renumberAndAnnounce();
+        QTRY_COMPARE_WITH_TIMEOUT(actionId(popup->actions().constFirst()), exporter.idFor(children.constFirst()), 5000);
+        for (const QPointer<QAction> &action : std::as_const(before)) {
+            QVERIFY(!action.isNull());
+        }
+        QVERIFY(popup->isVisible() && folder && folder->isVisible());
+        std::reverse(children.begin(), children.end());
+        exporter.renumberAndAnnounce();
+        QTRY_COMPARE_WITH_TIMEOUT(actionId(popup->actions().constFirst()), exporter.idFor(children.constFirst()), 5000);
+    }
+
+    // A renumber that drops the open heading's in-flight GetLayout reply must
+    // still bring the heading to current IDs (#443).
+    exporter.replyDelayMs = 60;
+    exporter.renumberAndAnnounce();
+    QTest::qWait(30); // the heading's GetLayout is now in flight
+    exporter.replyDelayMs = 0;
+    exporter.renumberAndAnnounce();
+    QTRY_COMPARE_WITH_TIMEOUT(actionId(findPlainAction(popup, QStringLiteral("Show All Bookmarks"))), exporter.idFor(QStringLiteral("showall")), 5000);
+    QTRY_COMPARE_WITH_TIMEOUT(actionId(findPlainAction(folder, QStringLiteral("Mail"))), exporter.idFor(QStringLiteral("mail")), 5000);
+
     // Two renumbers back to back, as at 27.36 s in the Firefox log.
     exporter.renumberAndAnnounce();
     exporter.renumberAndAnnounce();
@@ -1360,13 +1464,13 @@ void AppMenuModelTest::firefoxRenumberKeepsOpenMenu()
 
     // An empty folder that loses its submenu marker during a renumber keeps
     // its submenu, and opening it shows "(Empty)" and stays open.
-    QAction *fun = findPlainAction(popup, QStringLiteral("Fun"));
+    const QPointer<QAction> fun = findPlainAction(popup, QStringLiteral("Fun"));
     QVERIFY(fun && fun->menu());
     exporter.markerless.insert(QStringLiteral("fun"));
     exporter.renumberAndAnnounce();
     QTRY_COMPARE_WITH_TIMEOUT(actionId(fun), exporter.idFor(QStringLiteral("fun")), 5000);
     QVERIFY(fun->menu());
-    QCOMPARE(findPlainAction(popup, QStringLiteral("Fun")), fun);
+    QCOMPARE(findPlainAction(popup, QStringLiteral("Fun")), fun.data());
     folder->hide();
     QPointer<QMenu> funMenu = fun->menu();
     funMenu->popup(QPoint(140, 60));
@@ -1374,9 +1478,22 @@ void AppMenuModelTest::firefoxRenumberKeepsOpenMenu()
     QVERIFY(!funMenu->actions().constFirst()->isEnabled());
     QTest::qWait(300);
     QVERIFY(funMenu->isVisible());
+    // "(Empty)" is owned by its submenu, not by the menu showing it (#446).
+    QCOMPARE(funMenu->actions().constFirst()->parent(), funMenu.data());
     QCOMPARE(resetSpy.count(), 0);
     funMenu->hide();
     QTRY_VERIFY(funMenu->isEmpty());
+
+    // A loaded empty folder renumbered while hidden (stale) that the exporter
+    // fills on "opened": it is read after "opened", not stuck on "(Empty)" (#444).
+    exporter.renumberAndAnnounce();
+    QTRY_COMPARE_WITH_TIMEOUT(actionId(fun), exporter.idFor(QStringLiteral("fun")), 5000);
+    exporter.markerless.remove(QStringLiteral("fun"));
+    exporter.fillOnOpen = QStringLiteral("fun");
+    funMenu->popup(QPoint(140, 60));
+    QTRY_VERIFY_WITH_TIMEOUT(findPlainAction(funMenu, QStringLiteral("Games")), 5000);
+    QVERIFY(!findPlainAction(funMenu, QStringLiteral("(Empty)")));
+    funMenu->hide();
 
     // Opening the stale File heading shows its items at once (no "Loading…")
     // and moves them to current IDs; a click then reaches the exporter.
@@ -1389,6 +1506,17 @@ void AppMenuModelTest::firefoxRenumberKeepsOpenMenu()
     const QPair<int, QString> staleQuitClick{exporter.idFor(QStringLiteral("quit")), QStringLiteral("clicked")};
     QTRY_VERIFY_WITH_TIMEOUT(exporter.events.contains(staleQuitClick), 5000);
     QCOMPARE(resetSpy.count(), 0);
+
+    // Malformed layouts (child ID 0, duplicate unknown IDs) are ignored (#447).
+    exporter.invalidRootChildren = true;
+    exporter.renumberAndAnnounce();
+    QTRY_COMPARE_WITH_TIMEOUT(actionId(heading(0)), exporter.idFor(QStringLiteral("file")), 5000);
+    QTest::qWait(20);
+    QCOMPARE(model.rowCount(), 3 + (model.m_searchAction ? 1 : 0));
+    for (int row = 0; row < 3; ++row) {
+        QVERIFY(actionId(heading(row)) > 0);
+    }
+    exporter.invalidRootChildren = false;
 
     // A heading whose label changed is a different item and is recreated.
     folder->hide();
@@ -1477,6 +1605,266 @@ void AppMenuModelTest::unknownIdWithoutRenumber()
     }
     QCOMPARE(exporter.opened, 1);
     QVERIFY(folder.isNull() || folder->actions().isEmpty());
+}
+
+void AppMenuModelTest::renumberEdgeCases_data()
+{
+    QTest::addColumn<QString>("scenario");
+    QTest::newRow("visible-refresh-fails-then-reopen") << QStringLiteral("448");
+    QTest::newRow("search-with-failing-stale-menu") << QStringLiteral("449");
+    QTest::newRow("search-prefetch-before-opened") << QStringLiteral("450");
+    QTest::newRow("same-label-folder-and-command") << QStringLiteral("451");
+    QTest::newRow("prefetch-completes-during-open") << QStringLiteral("452");
+    QTest::newRow("prefetch-completes-before-open") << QStringLiteral("452-before");
+    QTest::newRow("open-search-renumbers-without-typing") << QStringLiteral("453");
+    QTest::newRow("reopen-search-after-transient-error") << QStringLiteral("454");
+    QTest::newRow("visible-folder-empties-and-loses-marker") << QStringLiteral("455");
+    QTest::newRow("unopened-folder-replaced-by-command") << QStringLiteral("456");
+}
+
+// Follow-ups for submenu renumbering and Search.
+void AppMenuModelTest::renumberEdgeCases()
+{
+    QFETCH(QString, scenario);
+    DBusMenuTypes_register();
+    const QString name = QStringLiteral("EdgeCaseExporter");
+    const auto disconnectExporter = qScopeGuard([&] {
+        QDBusConnection::disconnectFromBus(name);
+    });
+    QDBusConnection connection = QDBusConnection::connectToBus(QDBusConnection::SessionBus, name);
+    QVERIFY(connection.isConnected());
+    FirefoxLikeExporter exporter(connection);
+    if (scenario == QLatin1String("451")) {
+        exporter.addNode(QStringLiteral("anchor"), QStringLiteral("Anchor"));
+        exporter.addNode(QStringLiteral("workcmd"), QStringLiteral("Work"));
+        exporter.nodes[QStringLiteral("bookmarks")].children = {QStringLiteral("work"), QStringLiteral("showall"), QStringLiteral("anchor"), QStringLiteral("workcmd")};
+    }
+    const bool prefetchBeforeOpen = scenario == QLatin1String("452-before");
+    const bool prefetchDuringOpen = scenario == QLatin1String("452");
+    if (scenario == QLatin1String("450") || prefetchBeforeOpen || prefetchDuringOpen) {
+        exporter.addNode(QStringLiteral("newcmd"), QStringLiteral("New Command"));
+    } else if (scenario == QLatin1String("455")) {
+        exporter.unfilled.remove(QStringLiteral("fun"));
+    } else if (scenario == QLatin1String("456")) {
+        exporter.addNode(QStringLiteral("funcmd"), QStringLiteral("Fun"));
+    }
+    QVERIFY(connection.registerVirtualObject(QString::fromLatin1(menuPath), &exporter, QDBusConnection::SingleNode));
+    const auto unregisterExporter = qScopeGuard([&] {
+        connection.unregisterObject(QString::fromLatin1(menuPath), QDBusConnection::UnregisterNode);
+    });
+
+    AppMenuModel model;
+    auto *tasksModel = model.findChild<TaskManager::TasksModel *>();
+    QVERIFY(tasksModel);
+    QObject::disconnect(tasksModel, nullptr, &model, nullptr);
+    tasksModel->blockSignals(true);
+    model.updateApplicationMenu(connection.baseService(), QString::fromLatin1(menuPath));
+    const auto heading = [&](int row) {
+        return model.data(model.index(row, 0), AppMenuModel::ActionRole).value<QAction *>();
+    };
+    const int bookmarkCount = exporter.nodes.value(QStringLiteral("bookmarks")).children.size();
+    QTRY_VERIFY_WITH_TIMEOUT(!model.usingDesktopFallback() && heading(1) && heading(1)->menu() && heading(1)->menu()->actions().size() == bookmarkCount, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(heading(0)->menu()->actions().size() == 2, 5000);
+    QAction *quit = findPlainAction(heading(0)->menu(), QStringLiteral("Quit"));
+    QVERIFY(quit);
+
+    AppMenuApplet applet(nullptr, KPluginMetaData::fromJsonFile(QStringLiteral(METADATA_FILE)), {});
+    applet.setModel(&model);
+    QQuickWindow window;
+    QQuickItem context(window.contentItem());
+    context.setSize(QSizeF(80, 20));
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    const auto settle = [] {
+        QTest::qWait(150);
+    };
+
+    if (scenario == QLatin1String("448")) {
+        // The open heading's refetch after a renumber fails once. Reopening
+        // must fetch it again rather than keep dead IDs (#448).
+        applet.trigger(&context, 1);
+        QPointer<QMenu> popup = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        QVERIFY(popup && popup->isVisible());
+        QAction *showAll = findPlainAction(popup, QStringLiteral("Show All Bookmarks"));
+        QVERIFY(showAll);
+        settle();
+        exporter.failGetLayout[QStringLiteral("bookmarks")] = 1;
+        exporter.renumberAndAnnounce();
+        QTRY_COMPARE_WITH_TIMEOUT(exporter.getLayoutFailures, 1, 5000);
+        settle();
+        QVERIFY(actionId(showAll) != exporter.idFor(QStringLiteral("showall")));
+        popup->hide();
+        QTRY_COMPARE(applet.currentIndex(), -1);
+        applet.trigger(&context, 1);
+        QTRY_COMPARE_WITH_TIMEOUT(actionId(showAll), exporter.idFor(QStringLiteral("showall")), 5000);
+    } else if (scenario == QLatin1String("449")) {
+        // A stale menu whose fetch always fails: Search must not loop (#449).
+        exporter.failGetLayout[QStringLiteral("file")] = -1;
+        exporter.renumberAndAnnounce();
+        QTRY_COMPARE_WITH_TIMEOUT(actionId(heading(0)), exporter.idFor(QStringLiteral("file")), 5000);
+        settle();
+        exporter.resetCounts();
+        exporter.getLayoutFailures = 0;
+        model.initializeSearch();
+        applet.trigger(&context, model.rowCount() - 1);
+        QVERIFY(QApplication::activePopupWidget());
+        model.m_searchBar->setText(QStringLiteral("Qu"));
+        QTest::qWait(250);
+        model.m_searchBar->setText(QStringLiteral("Qui"));
+        QTest::qWait(250);
+        QVERIFY2(exporter.getLayoutFailures <= 1, qPrintable(QString::number(exporter.getLayoutFailures)));
+        // One fetch per stale heading (File fails, Bookmarks and Help succeed),
+        // with no retries of the failing one.
+        QVERIFY2(exporter.getLayout <= 3, qPrintable(QString::number(exporter.getLayout)));
+        model.m_searchBar->setText(QString());
+        // Opening the menu still retries it.
+        exporter.failGetLayout[QStringLiteral("file")] = 0;
+        applet.trigger(&context, 0);
+        QTRY_COMPARE_WITH_TIMEOUT(actionId(quit), exporter.idFor(QStringLiteral("quit")), 5000);
+    } else if (scenario == QLatin1String("450") || prefetchBeforeOpen || prefetchDuringOpen) {
+        // A Search prefetch taken before "opened" must not stand in for the
+        // fetch after it: the item added on "opened" has to appear (#450).
+        exporter.renumberAndAnnounce();
+        QTRY_COMPARE_WITH_TIMEOUT(actionId(heading(0)), exporter.idFor(QStringLiteral("file")), 5000);
+        settle();
+        model.initializeSearch();
+        exporter.holdGetLayout.insert(QStringLiteral("file"));
+        Q_EMIT model.m_searchMenu->aboutToShow(); // prefetches the stale File menu
+        QTRY_COMPARE_WITH_TIMEOUT(exporter.heldReplies.size(), 1, 5000); // snapshot taken, reply held
+        exporter.holdGetLayout.clear(); // later requests answer normally
+        exporter.addOnOpen.insert(QStringLiteral("file"), QStringLiteral("newcmd"));
+        if (prefetchBeforeOpen) {
+            exporter.releaseHeld();
+            QTRY_COMPARE_WITH_TIMEOUT(actionId(quit), exporter.idFor(QStringLiteral("quit")), 5000);
+        } else if (prefetchDuringOpen) {
+            exporter.holdAboutToShowFor = QStringLiteral("file");
+        }
+        applet.trigger(&context, 0);
+        QPointer<QMenu> popup = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        QVERIFY(popup && popup->isVisible());
+        if (prefetchDuringOpen) {
+            QTRY_COMPARE_WITH_TIMEOUT(exporter.heldAboutToShowReply.type(), QDBusMessage::ReplyMessage, 5000);
+            exporter.releaseHeld();
+            QTRY_COMPARE_WITH_TIMEOUT(actionId(quit), exporter.idFor(QStringLiteral("quit")), 5000);
+            QVERIFY(!findPlainAction(popup, QStringLiteral("New Command")));
+            QVERIFY(connection.send(exporter.heldAboutToShowReply));
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(findPlainAction(popup, QStringLiteral("New Command")), 5000);
+        exporter.releaseHeld(); // the older snapshot arrives and must not remove it
+        settle();
+        QVERIFY(findPlainAction(popup, QStringLiteral("New Command")));
+    } else if (scenario == QLatin1String("453") || scenario == QLatin1String("454")) {
+        const bool retry = scenario == QLatin1String("454");
+        if (retry) {
+            exporter.renumberAndAnnounce();
+            QTRY_COMPARE_WITH_TIMEOUT(actionId(heading(0)), exporter.idFor(QStringLiteral("file")), 5000);
+            exporter.failGetLayout[QStringLiteral("file")] = 1;
+        }
+        model.initializeSearch();
+        const int searchRow = model.rowCount() - 1;
+        applet.trigger(&context, searchRow);
+        QPointer<QMenu> search = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        QVERIFY(search && search->isVisible());
+        if (retry) {
+            QTRY_COMPARE_WITH_TIMEOUT(exporter.getLayoutFailures, 1, 5000);
+            settle();
+            model.m_searchBar->setText(QStringLiteral("Quit"));
+            QVERIFY(!findPlainAction(search, QStringLiteral("Quit")));
+            search->hide();
+            QTRY_COMPARE(applet.currentIndex(), -1);
+            applet.trigger(&context, searchRow);
+            QVERIFY(search->isVisible());
+        } else {
+            model.m_searchBar->setText(QStringLiteral("Quit"));
+            QCOMPARE(findPlainAction(search, QStringLiteral("Quit")), quit);
+            QTest::qWait(300); // beyond the eager window, with Search still open
+            exporter.holdGetLayout.insert(QStringLiteral("file"));
+            exporter.renumberAndAnnounce();
+            QTRY_COMPARE_WITH_TIMEOUT(exporter.heldReplies.size(), 1, 5000);
+            QVERIFY(!findPlainAction(search, QStringLiteral("Quit")));
+            exporter.releaseHeld();
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(actionId(findPlainAction(search, QStringLiteral("Quit"))), exporter.idFor(QStringLiteral("quit")), 5000);
+        auto *result = findPlainAction(search, QStringLiteral("Quit"));
+        result->trigger();
+        const auto clicked = qMakePair(exporter.idFor(QStringLiteral("quit")), QStringLiteral("clicked"));
+        QTRY_VERIFY(exporter.events.contains(clicked));
+        if (!retry) {
+            search->hide();
+            QTRY_COMPARE(applet.currentIndex(), -1);
+            QTest::qWait(300);
+            exporter.resetCounts();
+            exporter.renumberAndAnnounce();
+            QTRY_COMPARE_WITH_TIMEOUT(actionId(heading(0)), exporter.idFor(QStringLiteral("file")), 5000);
+            settle();
+            QCOMPARE(exporter.getLayout, 1); // retained query with Search closed
+        }
+    } else if (scenario == QLatin1String("455") || scenario == QLatin1String("456")) {
+        applet.trigger(&context, 1);
+        QPointer<QMenu> popup = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        QVERIFY(popup && popup->isVisible());
+        const QPointer<QAction> oldFolder = findPlainAction(popup, QStringLiteral("Fun"));
+        QVERIFY(oldFolder && oldFolder->menu());
+        if (scenario == QLatin1String("455")) {
+            const QPointer<QMenu> folder = oldFolder->menu();
+            folder->popup(QPoint(120, 40));
+            QTRY_VERIFY_WITH_TIMEOUT(findPlainAction(folder, QStringLiteral("Games")), 5000);
+            exporter.markerless.insert(QStringLiteral("fun"));
+            exporter.unfilled.insert(QStringLiteral("fun"));
+            exporter.renumberAndAnnounce();
+            QTRY_COMPARE_WITH_TIMEOUT(actionId(findPlainAction(popup, QStringLiteral("Fun"))), exporter.idFor(QStringLiteral("fun")), 5000);
+            QCOMPARE(findPlainAction(popup, QStringLiteral("Fun")), oldFolder.data());
+            QVERIFY(folder && folder->isVisible());
+            QTRY_VERIFY_WITH_TIMEOUT(findPlainAction(folder, QStringLiteral("(Empty)")), 5000);
+        } else {
+            QVERIFY(oldFolder->menu()->isEmpty());
+            auto &children = exporter.nodes[QStringLiteral("bookmarks")].children;
+            std::replace(children.begin(), children.end(), QStringLiteral("fun"), QStringLiteral("funcmd"));
+            exporter.removed.insert(QStringLiteral("fun"));
+            exporter.renumberAndAnnounce();
+            QTRY_COMPARE_WITH_TIMEOUT(actionId(findPlainAction(popup, QStringLiteral("Fun"))), exporter.idFor(QStringLiteral("funcmd")), 5000);
+            auto *command = findPlainAction(popup, QStringLiteral("Fun"));
+            QVERIFY(command->menu() == nullptr);
+            command->trigger();
+            const auto clicked = qMakePair(exporter.idFor(QStringLiteral("funcmd")), QStringLiteral("clicked"));
+            QTRY_VERIFY(exporter.events.contains(clicked));
+        }
+    } else {
+        // A folder and a command with the same label swap places during a
+        // renumber. The command stays a command, the open folder keeps its
+        // own ID and submenu (#451).
+        applet.trigger(&context, 1);
+        QPointer<QMenu> popup = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        QVERIFY(popup && popup->isVisible());
+        QAction *work = nullptr;
+        const auto actions = popup->actions();
+        for (QAction *action : actions) {
+            if (action->menu() && plainLabel(action->text()) == QStringLiteral("Work")) {
+                work = action;
+            }
+        }
+        QVERIFY(work);
+        QPointer<QMenu> folder = work->menu();
+        folder->popup(QPoint(120, 40));
+        QTRY_VERIFY_WITH_TIMEOUT(findPlainAction(folder, QStringLiteral("Mail")), 5000); // fills and renumbers
+        settle();
+        exporter.nodes[QStringLiteral("bookmarks")].children = {QStringLiteral("showall"), QStringLiteral("anchor"), QStringLiteral("workcmd"), QStringLiteral("work")};
+        exporter.renumberAndAnnounce();
+        QTRY_COMPARE_WITH_TIMEOUT(actionId(popup->actions().constLast()), exporter.idFor(QStringLiteral("work")), 5000);
+        settle();
+        QCOMPARE(actionId(work), exporter.idFor(QStringLiteral("work")));
+        QCOMPARE(work->menu(), folder.data());
+        QVERIFY(folder && folder->isVisible());
+        QAction *command = nullptr;
+        const auto after = popup->actions();
+        for (QAction *action : after) {
+            if (actionId(action) == exporter.idFor(QStringLiteral("workcmd"))) {
+                command = action;
+            }
+        }
+        QVERIFY(command);
+        QVERIFY(command->menu() == nullptr);
+    }
 }
 
 // Measurement for #440, run only with PLATINUM_MENU_BENCH=1. Environment:

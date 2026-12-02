@@ -2,7 +2,7 @@
     SPDX-FileCopyrightText: 2009 Canonical
     SPDX-FileContributor: Aurelien Gateau <aurelien.gateau@canonical.com>
 
-    Modified by the Platinum theme on 2026-12-01.
+    Modified by the Platinum theme on 2026-12-01 and 2026-12-02.
 
     SPDX-License-Identifier: LGPL-2.0-or-later
 */
@@ -26,12 +26,13 @@ public:
 
     QAction *actionForId(int id) const;
     QMenu *menu() const;
+    bool submenuIsStale(const QAction *heading) const;
 
 public Q_SLOTS:
     void updateMenu();
     void updateMenu(QMenu *menu);
     // Fetch submenus whose items still have IDs from before a renumber.
-    void refreshStaleMenus();
+    void refreshStaleMenus(bool retryFailed = false);
 
 Q_SIGNALS:
     void menuUpdated(QMenu *);
@@ -39,6 +40,11 @@ Q_SIGNALS:
 
 protected:
     virtual QMenu *createMenu(QWidget *parent);
+    // Around bulk changes to a visible menu, so a subclass can relayout it
+    // once (#445). beginMenuChange() returns true if it started a batch, and
+    // endMenuChange() is then called with the same menu.
+    virtual bool beginMenuChange(QMenu *menu);
+    virtual void endMenuChange(QMenu *menu);
     virtual QIcon iconForName(const QString &);
     virtual void actionActivated(int id);
     void sendClickedEvent(int id);

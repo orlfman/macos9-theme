@@ -2,7 +2,7 @@
     SPDX-FileCopyrightText: 2009 Canonical
     SPDX-FileContributor: Aurelien Gateau <aurelien.gateau@canonical.com>
 
-    Modified by the Platinum theme on 2026-11-30 and 2026-12-01.
+    Modified by the Platinum theme on 2026-11-30, 2026-12-01 and 2026-12-02.
 
     SPDX-License-Identifier: LGPL-2.0-or-later
 */
@@ -59,7 +59,6 @@ static constexpr const char *DBUSMENU_PROPERTY_ICON_DATA = "_dbusmenu_icon_data"
 // whose IDs vanish are matched to the incoming unknown IDs and kept, so open
 // menus and borrowed popup actions survive the renumber.
 static constexpr int RENUMBER_WAIT_MS = 250;
-static constexpr qsizetype REKEY_LCS_MAX_CELLS = 250000;
 
 static QString plainMenuLabel(const QString &text)
 {
@@ -85,103 +84,58 @@ static bool isUnknownIdError(const QDBusError &error)
     return error.isValid() && error.message().contains(QLatin1String("does not refer to a menu item"));
 }
 
-// Whether an item is a submenu is deliberately not part of the signature:
-// libdbusmenu-glib drops "children-display" when a folder becomes empty, and
-// an existing folder keeps its submenu (see actionNeedsRecreate).
+// Match the explicit action types first (#451). A known folder whose
+// "children-display" libdbusmenu-glib dropped can match in a second pass.
 struct ItemSignature {
     QString label;
     bool separator = false;
+    bool submenu = false;
     int toggle = 0; // 0 none, 1 checkmark, 2 radio
     bool operator==(const ItemSignature &other) const
     {
-        return separator == other.separator && toggle == other.toggle && label == other.label;
+        return separator == other.separator && submenu == other.submenu && toggle == other.toggle && label == other.label;
     }
 };
 
 static size_t qHash(const ItemSignature &signature, size_t seed = 0)
 {
-    return qHashMulti(seed, signature.label, signature.separator, signature.toggle);
+    return qHashMulti(seed, signature.label, signature.separator, signature.submenu, signature.toggle);
 }
 
-// Pairs incoming[i] with previous[j] in order, one-to-one, only for equal
-// signatures. Identical lists take an O(n) path. Otherwise a longest common
-// subsequence is used up to REKEY_LCS_MAX_CELLS (about 1 MB of uint16), and an
-// O(n + m) greedy in-order match beyond that.
+// Pairs each incoming signature with an unused previous item that has the same
+// signature, the k-th occurrence with the k-th occurrence. Items keep their
+// identity when they move or the whole list is reordered, duplicates keep
+// their order, and it costs O(n + m) time and memory (#445).
 static std::vector<std::pair<qsizetype, qsizetype>> alignSignatures(const QList<ItemSignature> &incoming,
                                                                     const QList<ItemSignature> &previous)
 {
     std::vector<std::pair<qsizetype, qsizetype>> pairs;
-    const qsizetype n = incoming.size();
-    const qsizetype m = previous.size();
-    if (n == 0 || m == 0) {
+    if (incoming.isEmpty() || previous.isEmpty()) {
         return pairs;
     }
     if (incoming == previous) {
-        pairs.reserve(n);
-        for (qsizetype i = 0; i < n; ++i) {
+        // Unchanged order, as in every logged Firefox renumber: no hashing.
+        pairs.reserve(static_cast<size_t>(incoming.size()));
+        for (qsizetype i = 0; i < incoming.size(); ++i) {
             pairs.emplace_back(i, i);
         }
         return pairs;
     }
-    if (n * m <= REKEY_LCS_MAX_CELLS) {
-        // Compare precomputed hashes first, so the table costs integer
-        // comparisons rather than string comparisons.
-        std::vector<size_t> incomingHashes;
-        std::vector<size_t> previousHashes;
-        incomingHashes.reserve(n);
-        previousHashes.reserve(m);
-        for (const ItemSignature &signature : incoming) {
-            incomingHashes.push_back(qHash(signature));
-        }
-        for (const ItemSignature &signature : previous) {
-            previousHashes.push_back(qHash(signature));
-        }
-        const auto same = [&](qsizetype i, qsizetype j) {
-            return incomingHashes[i] == previousHashes[j] && incoming.at(i) == previous.at(j);
-        };
-        // n * m <= 250000 keeps min(n, m) <= 500, so uint16 cannot overflow.
-        const qsizetype width = m + 1;
-        std::vector<quint16> table(static_cast<size_t>((n + 1) * width), 0);
-        for (qsizetype i = n - 1; i >= 0; --i) {
-            for (qsizetype j = m - 1; j >= 0; --j) {
-                table[i * width + j] = same(i, j)
-                    ? static_cast<quint16>(table[(i + 1) * width + j + 1] + 1)
-                    : std::max(table[(i + 1) * width + j], table[i * width + j + 1]);
-            }
-        }
-        qsizetype i = 0;
-        qsizetype j = 0;
-        while (i < n && j < m) {
-            if (same(i, j)) {
-                pairs.emplace_back(i++, j++);
-            } else if (table[(i + 1) * width + j] >= table[i * width + j + 1]) {
-                ++i;
-            } else {
-                ++j;
-            }
-        }
-        return pairs;
-    }
     QHash<ItemSignature, QList<qsizetype>> positions;
-    positions.reserve(m);
-    for (qsizetype j = 0; j < m; ++j) {
+    positions.reserve(previous.size());
+    for (qsizetype j = 0; j < previous.size(); ++j) {
         positions[previous.at(j)].append(j);
     }
-    QHash<ItemSignature, qsizetype> cursors;
-    qsizetype last = -1;
-    for (qsizetype i = 0; i < n; ++i) {
-        const ItemSignature &key = incoming.at(i);
-        const auto found = positions.constFind(key);
+    QHash<ItemSignature, qsizetype> used;
+    pairs.reserve(static_cast<size_t>(std::min(incoming.size(), previous.size())));
+    for (qsizetype i = 0; i < incoming.size(); ++i) {
+        const auto found = positions.constFind(incoming.at(i));
         if (found == positions.constEnd()) {
             continue;
         }
-        qsizetype &cursor = cursors[key];
-        while (cursor < found->size() && found->at(cursor) <= last) {
-            ++cursor;
-        }
-        if (cursor < found->size()) {
-            last = found->at(cursor++);
-            pairs.emplace_back(i, last);
+        qsizetype &next = used[incoming.at(i)];
+        if (next < found->size()) {
+            pairs.emplace_back(i, found->at(next++));
         }
     }
     return pairs;
@@ -240,7 +194,23 @@ public:
     QHash<int, RenumberWait> m_renumberWaits;
     QTimer m_renumberWaitTimer;
     // Loaded submenus whose children still carry pre-renumber IDs (#441).
+    // An ID stays here until a layout for it is applied (#444).
     QSet<int> m_staleSubmenus;
+    // Submenus that have had a layout applied, tracked explicitly because an
+    // open heading's items live in the applet's shared popup (#443).
+    QSet<int> m_loadedSubmenus;
+    // Submenus with a GetLayout in flight. A renumber drops its reply, so the
+    // submenu must be fetched again under the new ID (#443).
+    // Maps to the request sequence of the newest GetLayout in flight.
+    QHash<int, quint64> m_inFlightLayouts;
+    // A Search prefetch or an open without a successful refresh leaves a
+    // layout to fetch the next time the submenu opens.
+    QSet<int> m_refreshOnOpen;
+    // For opens that require a layout, only a request issued after this
+    // sequence can satisfy the open (#450, #452).
+    QHash<int, quint64> m_openedSequence;
+    // Failed fetches are retried on a new Search or when the submenu opens.
+    QSet<int> m_staleFetchFailed;
     QDeadlineTimer m_eagerStaleRefresh; // default: already expired
     // A disabled "(Empty)" line in a visible submenu that loaded no items.
     QHash<int, QPointer<QAction>> m_emptyActions;
@@ -250,8 +220,12 @@ public:
         if (id == 0 || !menu->isVisible() || !menu->isEmpty()) {
             return;
         }
-        auto *empty = menu->addAction(i18nd("plasma_applet_platinum.globalmenu", "(Empty)"));
+        // Owned by the exported submenu, not by whichever menu shows it (the
+        // applet's long-lived shared popup for an open heading) (#446).
+        QObject *owner = m_ownedSubmenus.value(id);
+        auto *empty = new QAction(i18nd("plasma_applet_platinum.globalmenu", "(Empty)"), owner ? owner : menu);
         empty->setEnabled(false);
+        menu->addAction(empty);
         m_emptyActions.insert(id, empty);
     }
 
@@ -272,39 +246,43 @@ public:
         }
         const QString toggleType = map.value(QStringLiteral("toggle-type")).toString();
         signature.toggle = toggleType.isEmpty() ? 0 : (toggleType == QLatin1String("radio") ? 2 : 1);
+        signature.submenu = map.value(QStringLiteral("children-display")).toString() == QLatin1String("submenu");
         return signature;
     }
 
-    ItemSignature signatureForAction(const QAction *action) const
+    ItemSignature signatureForAction(int id, const QAction *action) const
     {
         ItemSignature signature;
         signature.separator = action->isSeparator();
         if (!signature.separator) {
             signature.label = plainMenuLabel(action->text());
         }
+        signature.submenu = m_ownedSubmenus.contains(id);
         signature.toggle = !action->isCheckable() ? 0 : (action->actionGroup() ? 2 : 1);
         return signature;
     }
 
     // Moves an action to the exporter's new ID. Returns true when its submenu
-    // must be fetched again under that ID (it was loaded, loading or waiting).
-    // Moves an action to the exporter's new ID. Returns true when its submenu
-    // must be fetched under that ID now: it is visible, loading or waiting.
-    // A hidden, loaded submenu is only marked stale and is fetched when it is
-    // next opened or searched (#441), so a renumber costs one GetLayout per
-    // visible submenu rather than one per submenu ever opened.
+    // must be fetched under that ID now: it is visible (or holds a visible
+    // submenu), loading or waiting. A hidden submenu that was loaded, stale or
+    // fetching is only marked stale and is fetched when next opened or
+    // searched (#441), so a renumber costs one GetLayout per visible submenu.
     bool rekeyAction(int oldId, int newId, QAction *action)
     {
         m_actionForId.remove(oldId);
         m_actionForId.insert(newId, action);
         action->setProperty(DBUSMENU_PROPERTY_ID, newId);
-        const bool wasApplied = m_appliedLayouts.remove(oldId) > 0;
-        const bool wasStale = m_staleSubmenus.remove(oldId);
-        // Also judge by content: a refresh that raced with another renumber
-        // fails and leaves no applied layout, but the items still need new IDs.
-        const bool loaded = wasApplied || wasStale || hasRealItems(oldId);
-        bool needsLayoutNow = false;
+        m_appliedLayouts.remove(oldId);
         m_pendingLayoutUpdates.remove(oldId);
+        const bool loaded = m_loadedSubmenus.remove(oldId);
+        const bool stale = m_staleSubmenus.remove(oldId);
+        const bool inFlight = m_inFlightLayouts.remove(oldId) > 0; // its reply will be dropped
+        if (m_openedSequence.contains(oldId)) {
+            m_openedSequence.insert(newId, m_openedSequence.take(oldId));
+        }
+        m_staleFetchFailed.remove(oldId);
+        m_refreshOnOpen.remove(oldId);
+        bool needsLayoutNow = false;
         if (QMenu *owned = m_ownedSubmenus.take(oldId)) {
             m_ownedSubmenus.insert(newId, owned);
         }
@@ -321,27 +299,23 @@ public:
         if (!m_ownedSubmenus.contains(newId)) {
             return false;
         }
-        if (needsLayoutNow || (loaded && (isShowing(newId) || !m_eagerStaleRefresh.hasExpired()))) {
-            return true;
-        }
         if (loaded) {
+            m_loadedSubmenus.insert(newId);
+        }
+        const bool hasContent = loaded || stale || inFlight;
+        // Stays stale until a layout for the new ID is applied, even when it
+        // is fetched right away, so a failed fetch is retried on reopen (#448).
+        if (hasContent || needsLayoutNow) {
             m_staleSubmenus.insert(newId);
         }
-        return false;
-    }
-
-    bool hasRealItems(int id) const
-    {
-        const QMenu *owned = m_ownedSubmenus.value(id);
-        if (!owned) {
-            return false;
+        if (needsLayoutNow || isShowing(newId)) {
+            return true;
         }
-        const QAction *loading = m_loadingActions.value(id);
-        const QAction *empty = m_emptyActions.value(id);
-        const auto actions = owned->actions();
-        return std::any_of(actions.cbegin(), actions.cend(), [&](const QAction *action) {
-            return action != loading && action != empty;
-        });
+        if (hasContent && !m_eagerStaleRefresh.hasExpired()) {
+            m_refreshOnOpen.insert(newId);
+            return true;
+        }
+        return false;
     }
 
     // True when the submenu, or any submenu nested in it, is on screen: the
@@ -364,15 +338,23 @@ public:
 
     // Fetches every stale submenu now, and for a short while also the stale
     // submenus their replies uncover, so Search triggers current IDs.
-    void refreshStaleSubmenus()
+    void refreshStaleSubmenus(bool retryFailed)
     {
+        if (retryFailed) {
+            m_staleFetchFailed.clear();
+        }
         if (m_staleSubmenus.isEmpty()) {
             return;
         }
         m_eagerStaleRefresh = QDeadlineTimer(250);
-        const QSet<int> stale = std::exchange(m_staleSubmenus, {});
+        // IDs stay stale until their layout is applied, so a failed fetch is
+        // retried later (#444). Skip ones already being fetched.
+        const QSet<int> stale = m_staleSubmenus;
         for (int id : stale) {
-            if (m_ownedSubmenus.contains(id)) {
+            if (m_ownedSubmenus.contains(id) && !m_inFlightLayouts.contains(id) && !m_staleFetchFailed.contains(id)) {
+                if (!isShowing(id)) {
+                    m_refreshOnOpen.insert(id);
+                }
                 refresh(id, m_loadingActions.value(id));
             }
         }
@@ -385,9 +367,15 @@ public:
     {
         QList<qsizetype> unknown;
         QList<ItemSignature> unknownSignatures;
+        QSet<int> seen;
         for (qsizetype i = 0; i < children.size(); ++i) {
             const DBusMenuLayoutItem &item = children.at(i);
-            // KDE titles are always recreated (actionNeedsRecreate).
+            // Malformed layouts: child ID 0 is the root and IDs must be unique
+            // (#447). KDE titles are always recreated (actionNeedsRecreate).
+            if (item.id <= 0 || seen.contains(item.id)) {
+                continue;
+            }
+            seen.insert(item.id);
             if (!m_actionForId.contains(item.id) && !item.properties.value(QStringLiteral("x-kde-title")).toBool()) {
                 unknown.append(i);
                 unknownSignatures.append(signatureForLayout(item.properties));
@@ -410,14 +398,81 @@ public:
             }
             candidates.append(action);
             candidateIds.append(id);
-            candidateSignatures.append(signatureForAction(action));
+            candidateSignatures.append(signatureForAction(id, action));
         }
         if (candidates.isEmpty()) {
             return {};
         }
 
+        auto pairs = alignSignatures(unknownSignatures, candidateSignatures);
+        if (pairs.size() < static_cast<size_t>(unknown.size()) && pairs.size() < static_cast<size_t>(candidates.size())) {
+            std::vector<bool> incomingMatched(unknown.size(), false);
+            std::vector<bool> candidateMatched(candidates.size(), false);
+            const auto incomingId = [&](qsizetype i) {
+                return children.at(unknown.at(i)).id;
+            };
+            const int idShift = pairs.empty() ? 0 : incomingId(pairs.front().first) - candidateIds.at(pairs.front().second);
+            bool consistentShift = pairs.size() >= 2;
+            for (const auto &[incomingIndex, candidateIndex] : pairs) {
+                incomingMatched[incomingIndex] = true;
+                candidateMatched[candidateIndex] = true;
+                consistentShift &= incomingId(incomingIndex) - candidateIds.at(candidateIndex) == idShift;
+            }
+            QList<qsizetype> looseIncoming;
+            QList<ItemSignature> looseIncomingSignatures;
+            for (qsizetype i = 0; i < unknown.size(); ++i) {
+                if (!incomingMatched[i] && !unknownSignatures.at(i).submenu) {
+                    looseIncoming.append(i);
+                    looseIncomingSignatures.append(unknownSignatures.at(i));
+                }
+            }
+            QList<qsizetype> looseCandidates;
+            QList<ItemSignature> looseCandidateSignatures;
+            QList<qsizetype> unloadedFolders;
+            for (qsizetype j = 0; j < candidates.size(); ++j) {
+                if (candidateMatched[j] || !candidateSignatures.at(j).submenu) {
+                    continue;
+                }
+                const int id = candidateIds.at(j);
+                // The cached contents can still be populated when the
+                // exporter drops the marker for a newly emptied folder.
+                if (m_loadedSubmenus.contains(id) || m_loadingActions.contains(id) || isShowing(id)) {
+                    ItemSignature relaxed = candidateSignatures.at(j);
+                    relaxed.submenu = false;
+                    looseCandidates.append(j);
+                    looseCandidateSignatures.append(relaxed);
+                } else if (consistentShift) {
+                    unloadedFolders.append(j);
+                }
+            }
+            for (const auto &[i, j] : alignSignatures(looseIncomingSignatures, looseCandidateSignatures)) {
+                const qsizetype incomingIndex = looseIncoming.at(i);
+                incomingMatched[incomingIndex] = true;
+                pairs.emplace_back(incomingIndex, looseCandidates.at(j));
+            }
+            // For an unopened folder, a same-named plain item is ambiguous.
+            // Reuse the folder only if its ID moved by the same amount as the
+            // explicitly matched siblings (#442, #456).
+            if (!unloadedFolders.isEmpty()) {
+                QHash<qint64, qsizetype> remainingIds;
+                for (qsizetype i : looseIncoming) {
+                    if (!incomingMatched[i]) {
+                        remainingIds.insert(incomingId(i), i);
+                    }
+                }
+                for (qsizetype j : unloadedFolders) {
+                    const auto i = remainingIds.constFind(static_cast<qint64>(candidateIds.at(j)) + idShift);
+                    ItemSignature relaxed = candidateSignatures.at(j);
+                    relaxed.submenu = false;
+                    if (i != remainingIds.constEnd() && relaxed == unknownSignatures.at(i.value())) {
+                        pairs.emplace_back(i.value(), j);
+                    }
+                }
+            }
+        }
+
         QList<int> needsLayout;
-        for (const auto &[incomingIndex, candidateIndex] : alignSignatures(unknownSignatures, candidateSignatures)) {
+        for (const auto &[incomingIndex, candidateIndex] : pairs) {
             const int newId = children.at(unknown.at(incomingIndex)).id;
             if (rekeyAction(candidateIds.at(candidateIndex), newId, candidates.at(candidateIndex))) {
                 needsLayout.append(newId);
@@ -491,8 +546,14 @@ public:
         auto *watcher = new QDBusPendingCallWatcher(call, q);
         watcher->setProperty(DBUSMENU_PROPERTY_ID, id);
         QPointer<QAction> heading = m_actionForId.value(id);
+        if (id != 0) {
+            m_inFlightLayouts.insert(id, sequence);
+        }
         QObject::connect(watcher, &QDBusPendingCallWatcher::finished, q, [this, id, heading, watcher, loading, sequence] {
             if (id == 0 || (heading && m_actionForId.value(id) == heading)) {
+                if (m_inFlightLayouts.value(id) == sequence) {
+                    m_inFlightLayouts.remove(id);
+                }
                 q->slotGetLayoutFinished(watcher, loading, sequence);
             } else {
                 watcher->deleteLater();
@@ -509,8 +570,15 @@ public:
             m_loadingActions.remove(id);
             m_appliedLayouts.remove(id);
             m_renumberWaits.remove(id);
-            m_emptyActions.remove(id);
+            if (const QPointer<QAction> empty = m_emptyActions.take(id)) {
+                empty->deleteLater();
+            }
             m_staleSubmenus.remove(id);
+            m_loadedSubmenus.remove(id);
+            m_inFlightLayouts.remove(id);
+            m_refreshOnOpen.remove(id);
+            m_openedSequence.remove(id);
+            m_staleFetchFailed.remove(id);
         }
     }
 
@@ -871,9 +939,14 @@ void DBusMenuImporterPrivate::slotItemsPropertiesUpdated(const DBusMenuItemList 
     }
 }
 
-void DBusMenuImporter::refreshStaleMenus()
+void DBusMenuImporter::refreshStaleMenus(bool retryFailed)
 {
-    d->refreshStaleSubmenus();
+    d->refreshStaleSubmenus(retryFailed);
+}
+
+bool DBusMenuImporter::submenuIsStale(const QAction *heading) const
+{
+    return d->m_staleSubmenus.contains(heading->property(DBUSMENU_PROPERTY_ID).toInt());
 }
 
 QAction *DBusMenuImporter::actionForId(int id) const
@@ -898,6 +971,9 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher, Q
     QDBusPendingReply<uint, DBusMenuLayoutItem> reply = *watcher;
     if (!reply.isValid()) {
         qDebug(DBUSMENUQT) << reply.error().message();
+        if (d->m_staleSubmenus.contains(parentId)) {
+            d->m_staleFetchFailed.insert(parentId);
+        }
         if (menu && isUnknownIdError(reply.error()) && d->beginRenumberWait(parentId, loading)) {
             return; // A renumber is likely on its way (#440).
         }
@@ -922,14 +998,19 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher, Q
     if (d->isStaleLayout(parentId, revision, requestSequence)) {
         // Keep the newer layout intact, while still finishing the active
         // loading request if no newer populated reply already cleared it (#431).
-        d->finishLoading(parentId, menu, loading);
+        // Like a valid empty layout, an open empty submenu shows "(Empty)".
+        d->finishLoading(parentId, menu, loading, false);
+        d->showEmptyPlaceholder(parentId, menu);
         return;
     }
 
+    // Child ID 0 is the root and IDs must be unique; skip malformed ones (#447).
     QSet<int> newDBusMenuItemIds;
     newDBusMenuItemIds.reserve(rootItem.children.count());
     for (const DBusMenuLayoutItem &item : std::as_const(rootItem.children)) {
-        newDBusMenuItemIds << item.id;
+        if (item.id > 0) {
+            newDBusMenuItemIds << item.id;
+        }
     }
 
     QMenu *owner = parentId == 0 ? menu : d->m_ownedSubmenus.value(parentId);
@@ -938,12 +1019,40 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher, Q
     }
     d->m_appliedLayouts.insert(parentId, {revision, requestSequence});
     d->m_staleSubmenus.remove(parentId);
+    d->m_staleFetchFailed.remove(parentId);
+    const auto opened = d->m_openedSequence.constFind(parentId);
+    if (opened != d->m_openedSequence.constEnd() && requestSequence > opened.value()) {
+        d->m_openedSequence.remove(parentId);
+    }
+    if (parentId != 0) {
+        d->m_loadedSubmenus.insert(parentId);
+    }
+    // Relayout a visible menu once, not after every insert or remove (#445).
+    const bool batched = menu->isVisible() && beginMenuChange(menu);
     const QList<int> renumberedSubmenus = d->rekeyRenumberedChildren(parentId, menu, owner, rootItem.children, newDBusMenuItemIds);
-    if (!rootItem.children.isEmpty()) {
+    if (!newDBusMenuItemIds.isEmpty()) {
         d->removeEmptyPlaceholder(parentId, menu);
     }
+    // Actions about to be removed, and the placeholders, are skipped when
+    // placing the others, so removing one item does not move every item
+    // after it (#445).
+    QSet<QAction *> skipWhenPlacing;
+    {
+        const auto existing = menu->actions();
+        for (QAction *action : existing) {
+            if (action == d->m_loadingActions.value(parentId) || action == d->m_emptyActions.value(parentId)
+                || !newDBusMenuItemIds.contains(action->property(DBUSMENU_PROPERTY_ID).toInt())) {
+                skipWhenPlacing.insert(action);
+            }
+        }
+    }
+    QSet<int> placedIds;
     int position = 0;
     for (const DBusMenuLayoutItem &dbusMenuItem : std::as_const(rootItem.children)) {
+        if (dbusMenuItem.id <= 0 || placedIds.contains(dbusMenuItem.id)) {
+            continue;
+        }
+        placedIds.insert(dbusMenuItem.id);
         DBusMenuImporterPrivate::ActionForId::Iterator it = d->m_actionForId.find(dbusMenuItem.id);
         if (it != d->m_actionForId.end() && d->actionNeedsRecreate(dbusMenuItem.id, *it, dbusMenuItem.properties)) {
             d->retireAction(dbusMenuItem.id, *it);
@@ -979,10 +1088,15 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher, Q
             }
             d->syncActionFromLayout(action, dbusMenuItem.properties);
         }
-        QAction *atPosition = menu->actions().value(position++);
+        const auto current = menu->actions();
+        while (position < current.size() && skipWhenPlacing.contains(current.at(position))) {
+            ++position;
+        }
+        QAction *atPosition = current.value(position);
         if (atPosition != action) {
             menu->insertAction(atPosition, action);
         }
+        ++position;
     }
 
     // Remove outdated actions after inserting replacements so reloading a
@@ -1000,14 +1114,15 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher, Q
             d->retireAction(id, action);
         }
     }
+    if (batched) {
+        endMenuChange(menu);
+    }
 
     // A populated layout can arrive ahead of the AboutToShow reply.
-    d->finishLoading(parentId, menu, rootItem.children.isEmpty() ? loading : d->m_loadingActions.value(parentId).data(), false);
+    d->finishLoading(parentId, menu, newDBusMenuItemIds.isEmpty() ? loading : d->m_loadingActions.value(parentId).data(), false);
     // An open submenu that loaded no items stays open with "(Empty)", like
     // the app's own menus, instead of closing right after "Loading…".
     d->showEmptyPlaceholder(parentId, menu);
-    Q_EMIT menuUpdated(menu);
-
     // Children of renumbered submenus still carry old IDs. Fetch each loaded,
     // loading or waiting one once under its new ID, without AboutToShow or
     // "opened", which is what makes Firefox renumber (#440).
@@ -1016,6 +1131,7 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher, Q
             d->refresh(id, d->m_loadingActions.value(id));
         }
     }
+    Q_EMIT menuUpdated(menu);
 }
 
 void DBusMenuImporter::actionActivated(int id)
@@ -1082,7 +1198,15 @@ void DBusMenuImporter::slotAboutToShowDBusCallFinished(QDBusPendingCallWatcher *
     }
 
     bool needRefresh = reply.argumentAt<0>();
-    if (needRefresh || menu->isEmpty() || (loading && d->m_loadingActions.value(id) == loading)) {
+    // A prefetch may have repaired the stale IDs while AboutToShow was
+    // pending. The open still needs a request issued after "opened" (#452).
+    const quint64 inFlight = d->m_inFlightLayouts.value(id);
+    const bool needsOpenLayout = (d->m_openedSequence.contains(id) || d->m_staleSubmenus.contains(id))
+        && inFlight <= d->m_openedSequence.value(id);
+    if (needsOpenLayout) {
+        d->m_staleFetchFailed.remove(id);
+    }
+    if (needRefresh || needsOpenLayout || menu->isEmpty() || (loading && d->m_loadingActions.value(id) == loading)) {
         d->refresh(id, loading);
     } else {
         Q_EMIT menuUpdated(menu);
@@ -1099,6 +1223,9 @@ void DBusMenuImporter::slotMenuAboutToHide()
 
     int id = action->property(DBUSMENU_PROPERTY_ID).toInt();
     d->m_renumberWaits.remove(id);
+    if (d->m_openedSequence.remove(id) > 0) {
+        d->m_refreshOnOpen.insert(id);
+    }
     d->removeEmptyPlaceholder(id, menu);
     if (auto loading = d->m_loadingActions.take(id)) {
         menu->removeAction(loading);
@@ -1120,9 +1247,9 @@ void DBusMenuImporter::slotMenuAboutToShow()
         loading->setEnabled(false);
         d->m_loadingActions.insert(id, loading);
     }
-    if (d->m_staleSubmenus.remove(id)) {
-        // Its items still show; this moves them to the current IDs (#441).
-        d->refresh(id, d->m_loadingActions.value(id));
+    const bool refreshOnOpen = d->m_refreshOnOpen.remove(id);
+    if (refreshOnOpen || d->m_staleSubmenus.contains(id)) {
+        d->m_openedSequence.insert(id, d->m_layoutRequestSequence);
     }
     d->sendEvent(id, QStringLiteral("opened"));
     requestMenuUpdate(menu, d->m_loadingActions.value(id));
@@ -1131,6 +1258,17 @@ void DBusMenuImporter::slotMenuAboutToShow()
 QMenu *DBusMenuImporter::createMenu(QWidget *parent)
 {
     return new QMenu(parent);
+}
+
+bool DBusMenuImporter::beginMenuChange(QMenu *menu)
+{
+    Q_UNUSED(menu)
+    return false;
+}
+
+void DBusMenuImporter::endMenuChange(QMenu *menu)
+{
+    Q_UNUSED(menu)
 }
 
 QIcon DBusMenuImporter::iconForName(const QString &name)

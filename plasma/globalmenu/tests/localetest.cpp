@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Modified by the Platinum theme on 2026-11-26.
+// Modified by the Platinum theme on 2026-11-26 and 2026-12-01.
 #include "desktopfallback.h"
 #include <KLocalizedString>
 #include <QApplication>
@@ -28,6 +28,7 @@ private Q_SLOTS:
             ? QStringLiteral("La fermeture de la fenêtre sélectionnée sera forcée. Continuer ?")
             : QStringLiteral("This will force the selected window to close. Continue?"));
         QCOMPARE(i18nc("@info:usagetip", "Open a menu"), french ? QStringLiteral("Ouvrir un menu") : QStringLiteral("Open a menu"));
+        QCOMPARE(i18n("(Empty)"), french ? QStringLiteral("(Vide)") : QStringLiteral("(Empty)"));
     }
 };
 

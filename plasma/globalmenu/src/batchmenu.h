@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <QActionEvent>
 #include <QMenu>
 
 // QMenu::actionEvent() calls resize(sizeHint()) + update() on every single
@@ -23,20 +24,37 @@ public:
     void setBatching(bool batching)
     {
         m_batching = batching;
+        if (batching) {
+            m_changedDuringBatch = false;
+        }
     }
 
+    // Relayout once, and only if an action was added, removed or changed
+    // during the batch: refreshing an unchanged visible menu costs nothing
+    // (#445).
     void finishBatch()
     {
         if (!m_batching) {
             return;
         }
         m_batching = false;
-        if (isVisible() && !isEmpty()) {
+        if (m_changedDuringBatch && isVisible() && !isEmpty()) {
             resize(sizeHint());
             update();
         }
+        m_changedDuringBatch = false;
     }
 
+protected:
+    void actionEvent(QActionEvent *event) override
+    {
+        if (m_batching) {
+            m_changedDuringBatch = true;
+        }
+        QMenu::actionEvent(event);
+    }
+
+public:
     QSize sizeHint() const override
     {
         if (m_batching) {
@@ -47,4 +65,5 @@ public:
 
 private:
     bool m_batching = false;
+    bool m_changedDuringBatch = false;
 };

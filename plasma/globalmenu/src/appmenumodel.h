@@ -91,7 +91,7 @@ private:
     void updateApplicationActions();
     void applicationActionChanged();
     void removeSearchActionsFromMenu();
-    void insertSearchActionsIntoMenu(const QString &filter = QString());
+    void insertSearchActionsIntoMenu(const QString &filter, bool queryChanged = false);
     void updateFallbackWindowActions();
 
     bool m_menuAvailable = false;

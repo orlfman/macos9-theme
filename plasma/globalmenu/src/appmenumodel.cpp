@@ -6,7 +6,7 @@
     SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
-// Modified by the Platinum theme on 2026-11-30 and 2026-12-01.
+// Modified by the Platinum theme on 2026-11-30, 2026-12-01 and 2026-12-02.
 
 #include "appmenumodel.h"
 #include "batchmenu.h"
@@ -67,6 +67,29 @@ protected:
     QIcon iconForName(const QString &name) override
     {
         return QIcon::fromTheme(name);
+    }
+
+    // Imported menus defer relayout during bulk updates (#445).
+    QMenu *createMenu(QWidget *parent) override
+    {
+        return new BatchMenu(parent);
+    }
+
+    bool beginMenuChange(QMenu *menu) override
+    {
+        auto *batch = dynamic_cast<BatchMenu *>(menu);
+        if (!batch || batch->isBatching()) {
+            return false;
+        }
+        batch->setBatching(true);
+        return true;
+    }
+
+    void endMenuChange(QMenu *menu) override
+    {
+        if (auto *batch = dynamic_cast<BatchMenu *>(menu)) {
+            batch->finishBatch();
+        }
     }
 };
 
@@ -142,8 +165,8 @@ void AppMenuModel::initializeSearch()
         connect(m_tasksModel, &TaskManager::TasksModel::activeTaskChanged, searchBar, [searchBar]() {
             searchBar->setText(QString());
         });
-        connect(searchBar, &QLineEdit::textChanged, this, [searchBar, this]() mutable {
-            insertSearchActionsIntoMenu(searchBar->text());
+        connect(searchBar, &QLineEdit::textChanged, this, [this](const QString &text) {
+            insertSearchActionsIntoMenu(text, true);
         });
         connect(searchBar, &QLineEdit::returnPressed, this, [this]() mutable {
             for (const auto &action : std::as_const(m_currentSearchActions)) {
@@ -160,6 +183,13 @@ void AppMenuModel::initializeSearch()
         m_searchMenu->addAction(searchAction);
         m_searchMenu->addSeparator();
         m_searchAction->setMenu(m_searchMenu.get());
+        // Fetch stale submenus as soon as Search opens, before the first
+        // keystroke, so results carry current IDs (#441).
+        connect(m_searchMenu.get(), &QMenu::aboutToShow, this, [this] {
+            if (m_importer) {
+                m_importer->refreshStaleMenus(true);
+            }
+        });
     }
 }
 
@@ -260,17 +290,18 @@ void AppMenuModel::removeSearchActionsFromMenu()
     }
 }
 
-void AppMenuModel::insertSearchActionsIntoMenu(const QString &filter)
+void AppMenuModel::insertSearchActionsIntoMenu(const QString &filter, bool queryChanged)
 {
     if (!m_searchAction || !m_searchAction->menu() || filter.isEmpty() || usingDesktopFallback()) {
         removeSearchActionsFromMenu();
         return;
     }
-    if (m_importer) {
-        // Hidden submenus skipped after a renumber keep old IDs until fetched (#441).
+
+    if (m_importer && (queryChanged || m_searchAction->menu()->isVisible())) {
+        // Layout changes can invalidate results while the query is unchanged.
+        // The importer skips pending and failed requests until the next open.
         m_importer->refreshStaleMenus();
     }
-
     QList<QAction *> matches;
     matches.reserve(kMaxSearchResults);
     const auto actions = flatActionList();
@@ -397,7 +428,9 @@ QList<QAction *> AppMenuModel::flatActionList()
         const auto actions = menu->actions();
         for (QAction *action : actions) {
             if (QMenu *submenu = action->menu()) {
-                self(self, submenu);
+                if (!m_importer || !m_importer->submenuIsStale(action)) {
+                    self(self, submenu);
+                }
             } else {
                 ret.append(action);
             }
