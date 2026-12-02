@@ -288,3 +288,6 @@ msgstr "Ouvrir un menu"
 
 msgid "Loading…"
 msgstr "Chargement…"
+
+msgid "(Empty)"
+msgstr "(Vide)"

@@ -419,9 +419,18 @@ void AppMenuModelTest::fallbackApplicationFallback()
     QCoreApplication::sendPostedEvents(&model, QEvent::MetaCall);
     applet.trigger(&context, 0);
     QCOMPARE(applet.currentIndex(), 0);
-    QTRY_COMPARE(applet.currentIndex(), -1); // Truly empty reply.
-    QVERIFY(!popup->isVisible());
+    // A truly empty reply keeps the menu open with a disabled "(Empty)" line
+    // instead of closing it right after "Loading…".
+    QTRY_VERIFY(popup->actions().size() == 1 && popup->actions().constFirst()->text() == QStringLiteral("(Empty)"));
+    QVERIFY(!popup->actions().constFirst()->isEnabled());
+    QVERIFY(popup->isVisible());
+    QCOMPARE(applet.currentIndex(), 0);
+    popup->hide();
+    QTRY_COMPARE(applet.currentIndex(), -1);
     QTRY_VERIFY(fakeMenu.hasEvent(1, QStringLiteral("closed")));
+    // "(Empty)" is removed on close. File was re-added above, so look it up again.
+    QAction *currentFile = model.data(model.index(0, 0), AppMenuModel::ActionRole).value<QAction *>();
+    QVERIFY(currentFile && currentFile->menu() && currentFile->menu()->isEmpty());
 
     // Intermediate empty LayoutUpdated followed by AboutToShow(needUpdate=true)
     // populating the submenu must also keep the popup open (#430).
@@ -720,7 +729,9 @@ void AppMenuModelTest::reusedItemIdResetsAndRecreatesAction()
 
     QVERIFY(refreshed.at(4)->isSeparator());
 
-    // Also verify radio <-> plain toggle-type and submenu removal on the same IDs (#432).
+    // Also verify radio <-> plain toggle-type on the same IDs (#432). An existing
+    // folder keeps its submenu when "children-display" disappears, because
+    // libdbusmenu-glib drops it whenever a folder becomes empty.
     exporter.layouts[1] = {
         makeItem(11,
                  {{QStringLiteral("label"), QStringLiteral("Mode")},
@@ -733,7 +744,8 @@ void AppMenuModelTest::reusedItemIdResetsAndRecreatesAction()
     QVERIFY(fileAction->menu()->actions().at(0)->isCheckable());
     QVERIFY(fileAction->menu()->actions().at(0)->actionGroup() != nullptr);
     QVERIFY(fileAction->menu()->actions().at(0)->isChecked());
-    QVERIFY(fileAction->menu()->actions().at(1)->menu() == nullptr);
+    QVERIFY(fileAction->menu()->actions().at(1)->menu() != nullptr);
+    QCOMPARE(fileAction->menu()->actions().at(1)->text(), QStringLiteral("No submenu"));
 
     exporter.layouts[1] = {
         makeItem(11, {{QStringLiteral("label"), QStringLiteral("Mode")}}),
@@ -1098,7 +1110,7 @@ public:
                 } else {
                     item.properties.insert(QStringLiteral("label"), node.label);
                 }
-                if (node.submenu) {
+                if (node.submenu && !markerless.contains(child)) {
                     item.properties.insert(QStringLiteral("children-display"), QStringLiteral("submenu"));
                 }
                 root.children.append(item);
@@ -1138,6 +1150,9 @@ public:
     QStringList rootChildren;
     QSet<QString> unfilled;
     QSet<QString> removed;
+    // Submenus exported without "children-display", as libdbusmenu-glib does
+    // for a folder that became empty.
+    QSet<QString> markerless;
     QString renumberOnOpen = QStringLiteral("work");
     bool renumberKeepsUnfilled = false;
     bool removeOnOpen = false;
@@ -1324,6 +1339,26 @@ void AppMenuModelTest::firefoxRenumberKeepsOpenMenu()
     QTest::qWait(20);
     QCOMPARE(resetSpy.count(), 0);
 
+    // An empty folder that loses its submenu marker during a renumber keeps
+    // its submenu, and opening it shows "(Empty)" and stays open.
+    QAction *fun = findPlainAction(popup, QStringLiteral("Fun"));
+    QVERIFY(fun && fun->menu());
+    exporter.markerless.insert(QStringLiteral("fun"));
+    exporter.renumberAndAnnounce();
+    QTRY_COMPARE_WITH_TIMEOUT(actionId(fun), exporter.idFor(QStringLiteral("fun")), 5000);
+    QVERIFY(fun->menu());
+    QCOMPARE(findPlainAction(popup, QStringLiteral("Fun")), fun);
+    folder->hide();
+    QPointer<QMenu> funMenu = fun->menu();
+    funMenu->popup(QPoint(140, 60));
+    QTRY_VERIFY_WITH_TIMEOUT(funMenu->actions().size() == 1 && funMenu->actions().constFirst()->text() == QStringLiteral("(Empty)"), 5000);
+    QVERIFY(!funMenu->actions().constFirst()->isEnabled());
+    QTest::qWait(300);
+    QVERIFY(funMenu->isVisible());
+    QCOMPARE(resetSpy.count(), 0);
+    funMenu->hide();
+    QTRY_VERIFY(funMenu->isEmpty());
+
     // A heading whose label changed is a different item and is recreated.
     folder->hide();
     popup->hide();
@@ -1347,6 +1382,10 @@ void AppMenuModelTest::unknownIdWithoutRenumber()
     QFETCH(bool, removeOnOpen);
     DBusMenuTypes_register();
     const QString name = QStringLiteral("FirefoxLikeRemovalExporter");
+    const auto isEmptyPlaceholder = [](QMenu *menu) {
+        return menu && menu->actions().size() == 1 && menu->actions().constFirst()->text() == QStringLiteral("(Empty)")
+            && !menu->actions().constFirst()->isEnabled();
+    };
     const auto disconnectExporter = qScopeGuard([&] {
         QDBusConnection::disconnectFromBus(name);
     });
@@ -1379,6 +1418,22 @@ void AppMenuModelTest::unknownIdWithoutRenumber()
     elapsed.start();
     folder->popup(QPoint(120, 40));
     QVERIFY(folder->isVisible());
+    if (!removeOnOpen) {
+        // Renumbered but still empty: "(Empty)" replaces "Loading…" as soon
+        // as the new layout arrives, and the submenu stays open.
+        while (!isEmptyPlaceholder(folder) && elapsed.elapsed() < 5000) {
+            QTest::qWait(1);
+        }
+        QVERIFY(isEmptyPlaceholder(folder));
+        qInfo("renumbered empty folder showed (Empty) after %lld ms", static_cast<long long>(elapsed.elapsed()));
+        QVERIFY(elapsed.elapsed() < 200);
+        QTest::qWait(300);
+        QVERIFY(folder->isVisible() && isEmptyPlaceholder(folder));
+        QCOMPARE(exporter.opened, 1);
+        folder->hide();
+        QTRY_VERIFY(folder->isEmpty());
+        return;
+    }
     while (folder && folder->isVisible() && elapsed.elapsed() < 5000) {
         QTest::qWait(1);
     }
@@ -1388,9 +1443,6 @@ void AppMenuModelTest::unknownIdWithoutRenumber()
     if (removeOnOpen) {
         // No renumber came: the 250 ms wait expires, then it closes as before.
         QVERIFY2(closedAfter >= 200 && closedAfter < 2000, qPrintable(QString::number(closedAfter)));
-    } else {
-        // Renumbered but still empty: closes as soon as the new layout arrives.
-        QVERIFY2(closedAfter < 200, qPrintable(QString::number(closedAfter)));
     }
     QCOMPARE(exporter.opened, 1);
     QVERIFY(folder.isNull() || folder->actions().isEmpty());

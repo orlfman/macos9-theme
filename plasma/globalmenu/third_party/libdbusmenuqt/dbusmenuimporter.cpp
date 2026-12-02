@@ -85,20 +85,22 @@ static bool isUnknownIdError(const QDBusError &error)
     return error.isValid() && error.message().contains(QLatin1String("does not refer to a menu item"));
 }
 
+// Whether an item is a submenu is deliberately not part of the signature:
+// libdbusmenu-glib drops "children-display" when a folder becomes empty, and
+// an existing folder keeps its submenu (see actionNeedsRecreate).
 struct ItemSignature {
     QString label;
     bool separator = false;
-    bool submenu = false;
     int toggle = 0; // 0 none, 1 checkmark, 2 radio
     bool operator==(const ItemSignature &other) const
     {
-        return separator == other.separator && submenu == other.submenu && toggle == other.toggle && label == other.label;
+        return separator == other.separator && toggle == other.toggle && label == other.label;
     }
 };
 
 static size_t qHash(const ItemSignature &signature, size_t seed = 0)
 {
-    return qHashMulti(seed, signature.label, signature.separator, signature.submenu, signature.toggle);
+    return qHashMulti(seed, signature.label, signature.separator, signature.toggle);
 }
 
 // Pairs incoming[i] with previous[j] in order, one-to-one, only for equal
@@ -237,6 +239,26 @@ public:
     };
     QHash<int, RenumberWait> m_renumberWaits;
     QTimer m_renumberWaitTimer;
+    // A disabled "(Empty)" line in a visible submenu that loaded no items.
+    QHash<int, QPointer<QAction>> m_emptyActions;
+
+    void showEmptyPlaceholder(int id, QMenu *menu)
+    {
+        if (id == 0 || !menu->isVisible() || !menu->isEmpty()) {
+            return;
+        }
+        auto *empty = menu->addAction(i18nd("plasma_applet_platinum.globalmenu", "(Empty)"));
+        empty->setEnabled(false);
+        m_emptyActions.insert(id, empty);
+    }
+
+    void removeEmptyPlaceholder(int id, QMenu *menu)
+    {
+        if (const QPointer<QAction> empty = m_emptyActions.take(id)) {
+            menu->removeAction(empty);
+            empty->deleteLater();
+        }
+    }
 
     ItemSignature signatureForLayout(const QVariantMap &map) const
     {
@@ -245,20 +267,18 @@ public:
         if (!signature.separator) {
             signature.label = plainMenuLabel(swapMnemonicChar(map.value(QStringLiteral("label")).toString(), u'_', u'&'));
         }
-        signature.submenu = map.value(QStringLiteral("children-display")).toString() == QLatin1String("submenu");
         const QString toggleType = map.value(QStringLiteral("toggle-type")).toString();
         signature.toggle = toggleType.isEmpty() ? 0 : (toggleType == QLatin1String("radio") ? 2 : 1);
         return signature;
     }
 
-    ItemSignature signatureForAction(int id, const QAction *action) const
+    ItemSignature signatureForAction(const QAction *action) const
     {
         ItemSignature signature;
         signature.separator = action->isSeparator();
         if (!signature.separator) {
             signature.label = plainMenuLabel(action->text());
         }
-        signature.submenu = m_ownedSubmenus.contains(id);
         signature.toggle = !action->isCheckable() ? 0 : (action->actionGroup() ? 2 : 1);
         return signature;
     }
@@ -281,6 +301,9 @@ public:
         }
         if (m_renumberWaits.remove(oldId) > 0) {
             needsLayout = true;
+        }
+        if (const auto empty = m_emptyActions.take(oldId)) {
+            m_emptyActions.insert(newId, empty);
         }
         return needsLayout && m_ownedSubmenus.contains(newId);
     }
@@ -317,7 +340,7 @@ public:
             }
             candidates.append(action);
             candidateIds.append(id);
-            candidateSignatures.append(signatureForAction(id, action));
+            candidateSignatures.append(signatureForAction(action));
         }
         if (candidates.isEmpty()) {
             return {};
@@ -416,6 +439,7 @@ public:
             m_loadingActions.remove(id);
             m_appliedLayouts.remove(id);
             m_renumberWaits.remove(id);
+            m_emptyActions.remove(id);
         }
     }
 
@@ -441,8 +465,11 @@ public:
             return true;
         }
 
+        // An item that gains a submenu is recreated with one. An existing
+        // folder keeps its submenu when "children-display" disappears, which
+        // libdbusmenu-glib does whenever a folder becomes empty.
         const bool wantSubmenu = map.value(QStringLiteral("children-display")).toString() == QLatin1String("submenu");
-        if (wantSubmenu != m_ownedSubmenus.contains(id)) {
+        if (wantSubmenu && !m_ownedSubmenus.contains(id)) {
             return true;
         }
 
@@ -491,13 +518,15 @@ public:
         }
     }
 
-    void finishLoading(int id, QMenu *menu, QAction *loading)
+    // A failed load closes an empty submenu. A successful empty layout keeps
+    // it open with "(Empty)" instead (hideIfEmpty false).
+    void finishLoading(int id, QMenu *menu, QAction *loading, bool hideIfEmpty = true)
     {
         if (loading && m_loadingActions.value(id) == loading) {
             m_loadingActions.remove(id);
             menu->removeAction(loading);
             loading->deleteLater();
-            if (menu->isEmpty()) {
+            if (hideIfEmpty && menu->isEmpty()) {
                 menu->hide();
             }
         }
@@ -833,6 +862,9 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher, Q
     }
     d->m_appliedLayouts.insert(parentId, {revision, requestSequence});
     const QList<int> renumberedSubmenus = d->rekeyRenumberedChildren(parentId, menu, owner, rootItem.children, newDBusMenuItemIds);
+    if (!rootItem.children.isEmpty()) {
+        d->removeEmptyPlaceholder(parentId, menu);
+    }
     int position = 0;
     for (const DBusMenuLayoutItem &dbusMenuItem : std::as_const(rootItem.children)) {
         DBusMenuImporterPrivate::ActionForId::Iterator it = d->m_actionForId.find(dbusMenuItem.id);
@@ -882,7 +914,7 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher, Q
     const auto currentActions = menu->actions();
     for (QAction *action : currentActions) {
         int id = action->property(DBUSMENU_PROPERTY_ID).toInt();
-        if (action != d->m_loadingActions.value(parentId)
+        if (action != d->m_loadingActions.value(parentId) && action != d->m_emptyActions.value(parentId)
             && (!newDBusMenuItemIds.contains(id) || d->m_actionForId.value(id) != action)) {
             menu->removeAction(action);
             if (action->parent() != owner) {
@@ -893,7 +925,10 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher, Q
     }
 
     // A populated layout can arrive ahead of the AboutToShow reply.
-    d->finishLoading(parentId, menu, rootItem.children.isEmpty() ? loading : d->m_loadingActions.value(parentId).data());
+    d->finishLoading(parentId, menu, rootItem.children.isEmpty() ? loading : d->m_loadingActions.value(parentId).data(), false);
+    // An open submenu that loaded no items stays open with "(Empty)", like
+    // the app's own menus, instead of closing right after "Loading…".
+    d->showEmptyPlaceholder(parentId, menu);
     Q_EMIT menuUpdated(menu);
 
     // Children of renumbered submenus still carry old IDs. Fetch each loaded,
@@ -987,6 +1022,7 @@ void DBusMenuImporter::slotMenuAboutToHide()
 
     int id = action->property(DBUSMENU_PROPERTY_ID).toInt();
     d->m_renumberWaits.remove(id);
+    d->removeEmptyPlaceholder(id, menu);
     if (auto loading = d->m_loadingActions.take(id)) {
         menu->removeAction(loading);
         loading->deleteLater();
