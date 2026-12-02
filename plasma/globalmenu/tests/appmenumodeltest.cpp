@@ -1170,6 +1170,17 @@ private:
     }
 
 public:
+    void addFolders(int count)
+    {
+        for (int i = 0; i < count; ++i) {
+            const QString key = QStringLiteral("folder%1").arg(i);
+            const QString leaf = QStringLiteral("leaf%1").arg(i);
+            add(key, QStringLiteral("Folder %1").arg(i), true, {leaf});
+            add(leaf, QStringLiteral("Leaf %1").arg(i));
+            nodes[QStringLiteral("bookmarks")].children.append(key);
+        }
+    }
+
     void addBookmarks(int count)
     {
         for (int i = 0; i < count; ++i) {
@@ -1284,9 +1295,19 @@ void AppMenuModelTest::firefoxRenumberKeepsOpenMenu()
     QCOMPARE(exporter.opened, 1);
     QCOMPARE(exporter.aboutToShow, 0);
 
-    // Clicks use the current ID, also in a hidden, already loaded submenu and
-    // for duplicate labels, which keep their order.
+    // The hidden File menu is not fetched for the renumber (#441); its items
+    // keep their old IDs until it is searched or opened.
+    QTest::qWait(20);
+    QVERIFY(actionId(quit) != exporter.idFor(QStringLiteral("quit")));
+    model.initializeSearch();
+    QVERIFY(model.m_searchBar);
+    model.m_searchBar->setText(QStringLiteral("Quit"));
     QTRY_COMPARE_WITH_TIMEOUT(actionId(quit), exporter.idFor(QStringLiteral("quit")), 5000);
+    QVERIFY(model.m_currentSearchActions.contains(quit));
+    model.m_searchBar->setText(QString());
+    QTest::qWait(300); // Let the short eager window after a search expire.
+
+    // Clicks use the current ID, also for duplicate labels, which keep their order.
     QCOMPARE(actionId(same1), exporter.idFor(QStringLiteral("same1")));
     QCOMPARE(actionId(same2), exporter.idFor(QStringLiteral("same2")));
     findPlainAction(folder, QStringLiteral("Mail"))->trigger();
@@ -1296,16 +1317,15 @@ void AppMenuModelTest::firefoxRenumberKeepsOpenMenu()
     QTRY_VERIFY_WITH_TIMEOUT(exporter.events.contains(mailClick) && exporter.events.contains(quitClick), 5000);
 
     // Ten more renumbers: no resets, no AboutToShow or "opened", and one
-    // GetLayout for the root plus each loaded submenu (3 headings + 1 folder).
+    // GetLayout for the root plus each visible submenu (Bookmarks + folder).
     for (int round = 0; round < 10; ++round) {
         exporter.resetCounts();
         exporter.renumberAndAnnounce();
         QTRY_COMPARE_WITH_TIMEOUT(actionId(findPlainAction(folder, QStringLiteral("Mail"))), exporter.idFor(QStringLiteral("mail")), 5000);
-        QTRY_COMPARE_WITH_TIMEOUT(actionId(quit), exporter.idFor(QStringLiteral("quit")), 5000);
         QTest::qWait(20);
         QCOMPARE(exporter.opened, 0);
         QCOMPARE(exporter.aboutToShow, 0);
-        QVERIFY2(exporter.getLayout <= 5, qPrintable(QString::number(exporter.getLayout)));
+        QVERIFY2(exporter.getLayout <= 3, qPrintable(QString::number(exporter.getLayout)));
         QCOMPARE(exporter.unknownIdErrors, 0);
     }
     QCOMPARE(resetSpy.count(), 0);
@@ -1317,7 +1337,6 @@ void AppMenuModelTest::firefoxRenumberKeepsOpenMenu()
     exporter.renumberAndAnnounce();
     exporter.renumberAndAnnounce();
     QTRY_COMPARE_WITH_TIMEOUT(actionId(findPlainAction(folder, QStringLiteral("Mail"))), exporter.idFor(QStringLiteral("mail")), 5000);
-    QTRY_COMPARE_WITH_TIMEOUT(actionId(quit), exporter.idFor(QStringLiteral("quit")), 5000);
     QCOMPARE(actionId(same2), exporter.idFor(QStringLiteral("same2")));
     QCOMPARE(resetSpy.count(), 0);
     QVERIFY(popup && popup->isVisible() && folder && folder->isVisible());
@@ -1358,6 +1377,18 @@ void AppMenuModelTest::firefoxRenumberKeepsOpenMenu()
     QCOMPARE(resetSpy.count(), 0);
     funMenu->hide();
     QTRY_VERIFY(funMenu->isEmpty());
+
+    // Opening the stale File heading shows its items at once (no "Loading…")
+    // and moves them to current IDs; a click then reaches the exporter.
+    QVERIFY(actionId(quit) != exporter.idFor(QStringLiteral("quit")));
+    applet.trigger(&context, 0);
+    QCOMPARE(applet.currentIndex(), 0);
+    QVERIFY(findPlainAction(popup, QStringLiteral("Quit")) == quit);
+    QTRY_COMPARE_WITH_TIMEOUT(actionId(quit), exporter.idFor(QStringLiteral("quit")), 5000);
+    quit->trigger();
+    const QPair<int, QString> staleQuitClick{exporter.idFor(QStringLiteral("quit")), QStringLiteral("clicked")};
+    QTRY_VERIFY_WITH_TIMEOUT(exporter.events.contains(staleQuitClick), 5000);
+    QCOMPARE(resetSpy.count(), 0);
 
     // A heading whose label changed is a different item and is recreated.
     folder->hide();
@@ -1457,6 +1488,9 @@ void AppMenuModelTest::renumberCost()
         QSKIP("Set PLATINUM_MENU_BENCH=1 to measure renumber cost");
     }
     const int items = qEnvironmentVariableIntValue("BENCH_ITEMS");
+    // BENCH_FOLDERS extra Bookmarks folders, each opened once (loaded) before
+    // timing, as after browsing them.
+    const int folders = qEnvironmentVariableIntValue("BENCH_FOLDERS");
     const bool reverse = qEnvironmentVariableIntValue("BENCH_REVERSE") != 0;
     const int rounds = qEnvironmentVariableIsSet("BENCH_ROUNDS") ? qEnvironmentVariableIntValue("BENCH_ROUNDS") : 100;
     DBusMenuTypes_register();
@@ -1466,6 +1500,7 @@ void AppMenuModelTest::renumberCost()
     });
     QDBusConnection connection = QDBusConnection::connectToBus(QDBusConnection::SessionBus, name);
     FirefoxLikeExporter exporter(connection);
+    exporter.addFolders(folders);
     exporter.addBookmarks(items);
     exporter.unfilled.remove(QStringLiteral("work"));
     QVERIFY(connection.registerVirtualObject(QString::fromLatin1(menuPath), &exporter, QDBusConnection::SingleNode));
@@ -1481,23 +1516,25 @@ void AppMenuModelTest::renumberCost()
     const auto heading = [&](int row) {
         return model.data(model.index(row, 0), AppMenuModel::ActionRole).value<QAction *>();
     };
+    // Headings carry current IDs. Hidden submenus are fetched lazily (#441),
+    // so they are not part of the condition.
     const auto current = [&] {
-        QAction *file = heading(0);
-        QAction *bookmarks = heading(1);
-        if (!file || !file->menu() || !bookmarks || !bookmarks->menu()) {
-            return false;
-        }
-        QAction *quit = findPlainAction(file->menu(), QStringLiteral("Quit"));
-        QAction *last = bookmarks->menu()->actions().isEmpty() ? nullptr : bookmarks->menu()->actions().constLast();
-        return quit && actionId(quit) == exporter.idFor(QStringLiteral("quit")) && last
-            && bookmarks->menu()->actions().size() == 6 + items
-            && exporter.keyFor(actionId(last)) == exporter.nodes.value(QStringLiteral("bookmarks")).children.constLast();
+        return actionId(heading(0)) == exporter.idFor(QStringLiteral("file")) && actionId(heading(1)) == exporter.idFor(QStringLiteral("bookmarks"))
+            && actionId(heading(2)) == exporter.idFor(QStringLiteral("help")) && heading(1)->menu() && heading(1)->menu()->actions().size() == 6 + folders + items;
     };
     QTRY_VERIFY_WITH_TIMEOUT(!model.usingDesktopFallback() && current(), 10000);
     QAction *work = findPlainAction(heading(1)->menu(), QStringLiteral("Work"));
     work->menu()->popup(QPoint(120, 40));
     QTRY_COMPARE_WITH_TIMEOUT(work->menu()->actions().size(), 3, 5000);
     work->menu()->hide();
+    for (int i = 0; i < folders; ++i) {
+        QAction *folderAction = findPlainAction(heading(1)->menu(), QStringLiteral("Folder %1").arg(i));
+        QVERIFY(folderAction && folderAction->menu());
+        folderAction->menu()->popup(QPoint(120, 40));
+        // Wait for the real item, not the "Loading…" placeholder.
+        QTRY_VERIFY_WITH_TIMEOUT(findPlainAction(folderAction->menu(), QStringLiteral("Leaf %1").arg(i)), 5000);
+        folderAction->menu()->hide();
+    }
     QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
 
     const auto countActions = [&] {
@@ -1525,9 +1562,12 @@ void AppMenuModelTest::renumberCost()
         while (!current() && guard.elapsed() < 10000) {
             QCoreApplication::processEvents(QEventLoop::AllEvents | QEventLoop::WaitForMoreEvents, 1);
         }
-        QTest::qWait(2);
+        QTest::qWait(qEnvironmentVariableIsSet("BENCH_SETTLE_MS") ? qEnvironmentVariableIntValue("BENCH_SETTLE_MS") : 20);
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         headingReplacements += heading(1) != before.data() ? 1 : 0;
+        if (qEnvironmentVariableIsSet("BENCH_TRACE")) {
+            qInfo("TRACE getLayout=%d aboutToShow=%d opened=%d errors=%d current=%d", exporter.getLayout, exporter.aboutToShow, exporter.opened, exporter.unknownIdErrors, int(current()));
+        }
         bookmarkReplacements += firstBookmark.isNull() ? 1 : 0;
     };
     for (int i = 0; i < 20; ++i) {
@@ -1537,6 +1577,7 @@ void AppMenuModelTest::renumberCost()
     const size_t heapBefore = mallinfo2().uordblks;
     const int actionsBefore = countActions();
     const int widgetsBefore = QApplication::allWidgets().size();
+    exporter.resetCounts();
     timespec cpuStart{};
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpuStart);
     QList<double> wall;
@@ -1552,7 +1593,8 @@ void AppMenuModelTest::renumberCost()
     std::sort(wall.begin(), wall.end());
     const double cpuMs = (cpuEnd.tv_sec - cpuStart.tv_sec) * 1e3 + (cpuEnd.tv_nsec - cpuStart.tv_nsec) / 1e6;
     qInfo("BENCH items=%d reverse=%d rounds=%d: wall median %.2f ms p95 %.2f ms; main thread CPU %.3f ms per renumber; "
-          "heap %+.1f KiB; menu actions %d -> %d; widgets %d -> %d; model resets %lld; heading replaced %d, first bookmark replaced %d",
+          "heap %+.1f KiB; menu actions %d -> %d; widgets %d -> %d; model resets %lld; heading replaced %d, first bookmark replaced %d; "
+          "folders %d, GetLayout %.1f and AboutToShow %.1f per renumber",
           items,
           reverse,
           rounds,
@@ -1566,7 +1608,10 @@ void AppMenuModelTest::renumberCost()
           int(QApplication::allWidgets().size()),
           static_cast<long long>(resetSpy.count()),
           headingReplacements,
-          bookmarkReplacements);
+          bookmarkReplacements,
+          folders,
+          double(exporter.getLayout) / rounds,
+          double(exporter.aboutToShow) / rounds);
 }
 
 QTEST_MAIN(AppMenuModelTest)

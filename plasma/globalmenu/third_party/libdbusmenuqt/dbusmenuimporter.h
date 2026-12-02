@@ -2,6 +2,8 @@
     SPDX-FileCopyrightText: 2009 Canonical
     SPDX-FileContributor: Aurelien Gateau <aurelien.gateau@canonical.com>
 
+    Modified by the Platinum theme on 2026-12-01.
+
     SPDX-License-Identifier: LGPL-2.0-or-later
 */
 #pragma once
@@ -28,6 +30,8 @@ public:
 public Q_SLOTS:
     void updateMenu();
     void updateMenu(QMenu *menu);
+    // Fetch submenus whose items still have IDs from before a renumber.
+    void refreshStaleMenus();
 
 Q_SIGNALS:
     void menuUpdated(QMenu *);

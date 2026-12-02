@@ -266,6 +266,10 @@ void AppMenuModel::insertSearchActionsIntoMenu(const QString &filter)
         removeSearchActionsFromMenu();
         return;
     }
+    if (m_importer) {
+        // Hidden submenus skipped after a renumber keep old IDs until fetched (#441).
+        m_importer->refreshStaleMenus();
+    }
 
     QList<QAction *> matches;
     matches.reserve(kMaxSearchResults);

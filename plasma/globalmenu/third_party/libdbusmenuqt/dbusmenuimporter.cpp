@@ -239,6 +239,9 @@ public:
     };
     QHash<int, RenumberWait> m_renumberWaits;
     QTimer m_renumberWaitTimer;
+    // Loaded submenus whose children still carry pre-renumber IDs (#441).
+    QSet<int> m_staleSubmenus;
+    QDeadlineTimer m_eagerStaleRefresh; // default: already expired
     // A disabled "(Empty)" line in a visible submenu that loaded no items.
     QHash<int, QPointer<QAction>> m_emptyActions;
 
@@ -285,27 +288,94 @@ public:
 
     // Moves an action to the exporter's new ID. Returns true when its submenu
     // must be fetched again under that ID (it was loaded, loading or waiting).
+    // Moves an action to the exporter's new ID. Returns true when its submenu
+    // must be fetched under that ID now: it is visible, loading or waiting.
+    // A hidden, loaded submenu is only marked stale and is fetched when it is
+    // next opened or searched (#441), so a renumber costs one GetLayout per
+    // visible submenu rather than one per submenu ever opened.
     bool rekeyAction(int oldId, int newId, QAction *action)
     {
         m_actionForId.remove(oldId);
         m_actionForId.insert(newId, action);
         action->setProperty(DBUSMENU_PROPERTY_ID, newId);
-        bool needsLayout = m_appliedLayouts.remove(oldId) > 0;
+        const bool wasApplied = m_appliedLayouts.remove(oldId) > 0;
+        const bool wasStale = m_staleSubmenus.remove(oldId);
+        // Also judge by content: a refresh that raced with another renumber
+        // fails and leaves no applied layout, but the items still need new IDs.
+        const bool loaded = wasApplied || wasStale || hasRealItems(oldId);
+        bool needsLayoutNow = false;
         m_pendingLayoutUpdates.remove(oldId);
         if (QMenu *owned = m_ownedSubmenus.take(oldId)) {
             m_ownedSubmenus.insert(newId, owned);
         }
         if (const auto loading = m_loadingActions.take(oldId)) {
             m_loadingActions.insert(newId, loading);
-            needsLayout = true;
+            needsLayoutNow = true;
         }
         if (m_renumberWaits.remove(oldId) > 0) {
-            needsLayout = true;
+            needsLayoutNow = true;
         }
         if (const auto empty = m_emptyActions.take(oldId)) {
             m_emptyActions.insert(newId, empty);
         }
-        return needsLayout && m_ownedSubmenus.contains(newId);
+        if (!m_ownedSubmenus.contains(newId)) {
+            return false;
+        }
+        if (needsLayoutNow || (loaded && (isShowing(newId) || !m_eagerStaleRefresh.hasExpired()))) {
+            return true;
+        }
+        if (loaded) {
+            m_staleSubmenus.insert(newId);
+        }
+        return false;
+    }
+
+    bool hasRealItems(int id) const
+    {
+        const QMenu *owned = m_ownedSubmenus.value(id);
+        if (!owned) {
+            return false;
+        }
+        const QAction *loading = m_loadingActions.value(id);
+        const QAction *empty = m_emptyActions.value(id);
+        const auto actions = owned->actions();
+        return std::any_of(actions.cbegin(), actions.cend(), [&](const QAction *action) {
+            return action != loading && action != empty;
+        });
+    }
+
+    // True when the submenu, or any submenu nested in it, is on screen: the
+    // open path must reach its new IDs even if a parent is hidden.
+    bool isShowing(int id) const
+    {
+        const QMenu *shown = menuForId(id);
+        if (shown && shown->isVisible()) {
+            return true;
+        }
+        const QMenu *owned = m_ownedSubmenus.value(id);
+        if (!owned) {
+            return false;
+        }
+        const auto nested = owned->findChildren<QMenu *>();
+        return std::any_of(nested.cbegin(), nested.cend(), [](const QMenu *menu) {
+            return menu->isVisible();
+        });
+    }
+
+    // Fetches every stale submenu now, and for a short while also the stale
+    // submenus their replies uncover, so Search triggers current IDs.
+    void refreshStaleSubmenus()
+    {
+        if (m_staleSubmenus.isEmpty()) {
+            return;
+        }
+        m_eagerStaleRefresh = QDeadlineTimer(250);
+        const QSet<int> stale = std::exchange(m_staleSubmenus, {});
+        for (int id : stale) {
+            if (m_ownedSubmenus.contains(id)) {
+                refresh(id, m_loadingActions.value(id));
+            }
+        }
     }
 
     // Rekeys the parent's actions whose IDs are absent from the incoming
@@ -440,6 +510,7 @@ public:
             m_appliedLayouts.remove(id);
             m_renumberWaits.remove(id);
             m_emptyActions.remove(id);
+            m_staleSubmenus.remove(id);
         }
     }
 
@@ -800,6 +871,11 @@ void DBusMenuImporterPrivate::slotItemsPropertiesUpdated(const DBusMenuItemList 
     }
 }
 
+void DBusMenuImporter::refreshStaleMenus()
+{
+    d->refreshStaleSubmenus();
+}
+
 QAction *DBusMenuImporter::actionForId(int id) const
 {
     return d->m_actionForId.value(id);
@@ -861,6 +937,7 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher, Q
         return;
     }
     d->m_appliedLayouts.insert(parentId, {revision, requestSequence});
+    d->m_staleSubmenus.remove(parentId);
     const QList<int> renumberedSubmenus = d->rekeyRenumberedChildren(parentId, menu, owner, rootItem.children, newDBusMenuItemIds);
     if (!rootItem.children.isEmpty()) {
         d->removeEmptyPlaceholder(parentId, menu);
@@ -1042,6 +1119,10 @@ void DBusMenuImporter::slotMenuAboutToShow()
         auto *loading = menu->addAction(i18nd("plasma_applet_platinum.globalmenu", "Loading…"));
         loading->setEnabled(false);
         d->m_loadingActions.insert(id, loading);
+    }
+    if (d->m_staleSubmenus.remove(id)) {
+        // Its items still show; this moves them to the current IDs (#441).
+        d->refresh(id, d->m_loadingActions.value(id));
     }
     d->sendEvent(id, QStringLiteral("opened"));
     requestMenuUpdate(menu, d->m_loadingActions.value(id));
