@@ -3,6 +3,16 @@
 Rules: AGENTS.md "Audits". Newest sections first. Finding numbers run across
 the whole project and are never reused.
 
+## 2026-12-01, Claude Code (Claude Opus 5.5) — empty folders in Firefox (#442)
+
+The user's screencast (`~/Videos/Screencasts/Screencast_20261201_222856.webm`, 51 s) showed two empty-folder problems. Only menu behavior is noted here, not bookmark or history names.
+
+- **#442 (P2, fixed; installed 22:49 and reviewed by the user on the live desktop: "Looks good") — Empty folders show nothing or lose their submenu arrow.** (1) Hovering an empty bookmarks folder showed "Loading…" briefly and then nothing (3.2–3.5 s). #424 closes a submenu after an empty reply, while Firefox's own menus show a disabled "(Empty)". (2) History's Recently Closed Tabs and Recently Closed Windows had no submenu arrow, highlighted like commands and opened nothing (22–26 s). libdbusmenu-glib removes `children-display` when a folder's last child is deleted, and #432's `actionNeedsRecreate()` then rebuilt the folder as a plain action. KDE's importer never drops a submenu.
+- **Fix.** `actionNeedsRecreate()` still recreates an item that gains a submenu. An existing submenu is kept when `children-display` disappears. Whether an item is a submenu is no longer part of the #440 rekey signature, so an empty folder renumbered without its marker still matches. A successful empty layout for a visible submenu replaces "Loading…" with a disabled "(Empty)" (French "(Vide)"), and the submenu stays open. "(Empty)" is removed when items arrive or the menu hides, and it follows a rekey. Errors and expired renumber waits still close the submenu. The user chose this behavior for all apps (Qt apps always mark submenus, so (1) only changes their empty submenus).
+- **Limit.** A folder that was already empty and unmarked when the importer loaded the menu (for example after switching apps) looks exactly like a command and still shows no arrow.
+
+**Checks.** Updated the #424 empty-reply, #432 submenu and #440 unfilled-renumber tests to the new behavior. Added a markerless empty-folder renumber check. Release with `-Werror`: no warnings, CTest 9/9, and 20 repeats of `appmenumodel`/`appmenuapplet` passed. ASan/UBSan: CTest 9/9 and 3 benchmark configurations with 0 reports. The renumbered empty folder showed "(Empty)" in 13 ms, filled folders took 10.6 ms, and a removed folder closed after 266 ms. With the previous importer (`7e470d5`), the 5 affected checks fail. Standalone repo: CTest 8/8. **Limits:** not yet installed or reviewed live. While fixing it, an ASan run caught a use-after-free in a line I'd added to the test (a stale `fileAction` pointer after File was re-added). It was fixed in the test, and the importer wasn't involved.
+
 ## 2026-12-01, Claude Code (Claude Opus 5.5) — #440 live check with Firefox (#441)
 
 With the user's OK, installed the working tree (`./install.sh`, default mode, 22:18) and restarted plasmashell. It loaded the new `platinum.globalmenu.so` with the panel unchanged, and no crashes were logged. The user then used Firefox's Bookmarks and History folders for about 80 seconds while a read-only `dbus-monitor` ran. Only counts, IDs and label hashes were analyzed, and the log was deleted afterward at the user's request for privacy.

@@ -2,6 +2,10 @@
 
 Newest first. Format and rules: AGENTS.md "CHANGELOG entries".
 
+## 2026-12-01, Claude Code (Claude Opus 5.5) — fix #442: empty Firefox folders
+
+From the user's screencast: empty folders showed nothing after "Loading…", and empty folders whose `children-display` libdbusmenu-glib had dropped lost their submenu. `dbusmenuimporter.cpp` now keeps existing submenus, and shows a disabled "(Empty)" ("(Vide)" in French) in a visible submenu whose layout is empty, keeping it open. Updated 3 tests and added a check. Release, ASan/UBSan and 20 repeats pass, and the old importer fails the 5 affected checks. Copied to the standalone repo (8/8). Installed at 22:49, and the user reviewed it on the desktop ("Looks good"). Committed and pushed in both repos at the user's request.
+
 ## 2026-12-01, Claude Code (Claude Opus 5.5) — #440 live check, open #441
 
 With the user's OK, installed the working tree and restarted plasmashell. In a live Firefox test, 16 of 17 unknown ID errors ended with the folder filled (2.6–13.1 ms), and none closed. The extra heading reloads after renumbers are gone. Opened #441 (P3): every loaded submenu is refreshed on each renumber, growing from 10 to 35 requests during the test. Deleted the Firefox logs at the user's request. Nothing committed.

@@ -2,6 +2,8 @@
 
 ## Status
 
+**Platinum Global Menu #442 fixed in the working tree, 2026-12-01 (Claude Code, Claude Opus 5.5).** Empty folders keep their submenu and show "(Empty)" instead of closing. Release and ASan/UBSan pass 9/9. Installed, reviewed by the user ("Looks good"), and committed and pushed in both repos. **Next:** #441. [Audit](AUDIT.md#2026-12-01-claude-code-claude-opus-55--empty-folders-in-firefox-442)
+
 **Platinum Global Menu #440 verified live, 2026-12-01 (Claude Code, Claude Opus 5.5).** Installed. In a live Firefox test, 16 of 17 renumbered folders filled in 2.6–13.1 ms, and none closed. #441 (P3) is open: refreshes on each renumber grow with the number of loaded folders. Committed and pushed in both repos with the standalone README updated. **Next:** #441. [Audit](AUDIT.md#2026-12-01-claude-code-claude-opus-55--440-live-check-with-firefox-441)
 
 **Platinum Global Menu #440 fixed in the working tree, 2026-12-01 (Claude Code, Claude Opus 5.5).** Firefox's renumbered menus are now rekeyed instead of recreated, so open menus stay open. Release and ASan/UBSan passed 9/9, and the new tests fail on the old importer. Also copied to the standalone repo (8/8). **Next:** install and test with Firefox on the desktop, check the desktop menu takeover (plan step 6), then commit both repos and update the standalone README. Nothing committed or installed. [Audit](AUDIT.md#2026-12-01-claude-code-claude-opus-55--fix-440-firefox-renumbering)
