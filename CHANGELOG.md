@@ -2,6 +2,34 @@
 
 Newest first. Format and rules: AGENTS.md "CHANGELOG entries".
 
+## 2026-12-01, Claude Code (Claude Opus 5.5) — #440 live check, open #441
+
+With the user's OK, installed the working tree and restarted plasmashell. In a live Firefox test, 16 of 17 unknown ID errors ended with the folder filled (2.6–13.1 ms), and none closed. The extra heading reloads after renumbers are gone. Opened #441 (P3): every loaded submenu is refreshed on each renumber, growing from 10 to 35 requests during the test. Deleted the Firefox logs at the user's request. Nothing committed.
+
+## 2026-12-01, Claude Code (Claude Opus 5.5) — fix #440: keep Firefox menus open when it renumbers
+
+Implemented the #440 plan in `plasma/globalmenu/third_party/libdbusmenuqt/dbusmenuimporter.cpp`: rekeying renumbered items, current-ID click and cleanup handlers, one `GetLayout` per affected submenu, and a 250 ms wait for libdbusmenu's unknown ID error. Added Firefox-like tests and a benchmark (skipped by default) in `tests/appmenumodeltest.cpp`. The new tests fail on the committed importer. Release and ASan/UBSan passed 9/9, plus 20 repeats. The folder fills in 10.5 ms, and Firefox-sized renumbers use 52% less CPU with no model resets. Fully reversed large lists cost up to 0.9 ms more. Copied both files to the standalone repo (8/8). Nothing committed, installed or reviewed live. Next: the user installs and tests with Firefox, then commit both repos and update the standalone README's Known issues.
+
+## 2026-12-01, Claude Code (Claude Opus 5.5) — #440 step 0 checked
+
+With the user's OK, confirmed with read-only D-Bus calls that Firefox's renumbered folder already has its items (15 items, no `opened` needed). Updated `docs/GLOBAL-MENU-FIREFOX-PLAN.md` to match, and recorded it in `AUDIT.md`. No component code changed, and nothing is committed.
+
+## 2026-12-01, Claude Code (Claude Opus 5.5) — audit and revise the #440 fix plan
+
+Checked `docs/GLOBAL-MENU-FIREFOX-PLAN.md` against the two Firefox logs and the code, and revised it. Added a Firefox check (step 0) before coding, corrected the claim that submenu contents never change, and added alignment limits. Narrowed the unknown ID wait to 250 ms on one timer, made dropped replies get requested again, and stopped the 16-request reload on each renumber. Added targets and tests. Recorded in `AUDIT.md`. No component code changed, and the plan and docs aren't committed.
+
+## 2026-12-01, Claude Code (Claude Opus 5.5) — #440 cause, KDE comparison and fix plan
+
+Two read-only D-Bus logs, made with the user's consent, found #440's cause. Opening some Firefox Bookmarks and History folders makes Firefox renumber its whole exported menu. That replaces every heading, so the open menu closes. #432 isn't involved. With the user's OK, the panel's applet 118 was temporarily switched to KDE's Global Menu, and Plasma restarted. KDE's menu had the same problem and more Firefox errors. The panel was switched back and matches the backup, except that Plasma reordered the desktop icon list. Added `docs/GLOBAL-MENU-FIREFOX-PLAN.md` with the fix plan: renumber matching actions instead of recreating them, refresh their submenus, keep open submenus during a renumber, and the tests. No component code changed. The standalone repo's README and changelog now list the issue (pushed). The theme docs and this plan aren't committed. The logs contain bookmark and history names and stay in the session scratchpad.
+
+## 2026-12-01, Claude Code (Claude Opus 5.5) — open #440 (Firefox Bookmarks and History submenus)
+
+Recorded the user's report of a Firefox Bookmarks and History submenu problem, first noticed after today's update, as #440 (P2, suspected cause). libdbusmenu-glib removes `children-display` when a submenu's last item is deleted. #432's `actionNeedsRecreate()` would then recreate the item and close its submenu. Only the docs changed. The user will record a video. A test exporter should confirm the cause before the fix. These doc edits are uncommitted, along with the early live check.
+
+## 2026-12-01, Claude Code (Claude Opus 5.5) — record the Global Menu early live check
+
+The user is using the new global menu and says it "seems to be working so far". A read-only check found the new build loaded, with no related errors or crashes. Only the docs changed. This was an early check, about 4 minutes after Plasma started, so keep watching during normal use. These doc edits are uncommitted.
+
 ## 2026-12-01, Claude Code (Claude Opus 5.5) — publish Platinum Global Menu as its own repo
 
 At the user's request, pushed the #432–#439 fixes and docs, then created the public repo https://github.com/orlfman/platinum-global-menu. The local checkout is `~/Files/Archive/projects/platinum-global-menu`. `git subtree split` kept ChathurangaBW's original commits as well as ours. The split matched `plasma/globalmenu/` exactly before the standalone changes. The fork's main branch is still at `4a24e4d`, the commit we imported.
