@@ -19,6 +19,7 @@
 #include <QDBusMetaType>
 #include <QDBusMessage>
 #include <QDBusVirtualObject>
+#include <QElapsedTimer>
 #include <QEvent>
 #include <QIcon>
 #include <QMenu>
@@ -31,6 +32,10 @@
 #include <QToolButton>
 #include <QVariant>
 #include <QWidgetAction>
+
+#include <algorithm>
+#include <ctime>
+#include <malloc.h>
 
 #include "dbusmenuimporter.h"
 
@@ -204,6 +209,10 @@ private Q_SLOTS:
     void iconSourceRemoval();
     void searchStripsMnemonicsAndKeepsLiteralAmpersands();
     void destroyedSearchAction();
+    void firefoxRenumberKeepsOpenMenu();
+    void unknownIdWithoutRenumber_data();
+    void unknownIdWithoutRenumber();
+    void renumberCost();
 };
 
 void AppMenuModelTest::fallbackApplicationFallback()
@@ -976,6 +985,536 @@ void AppMenuModelTest::destroyedSearchAction()
     QVERIFY(QMetaObject::invokeMethod(searchBar, "returnPressed"));
     model.removeSearchActionsFromMenu();
     QVERIFY(model.m_currentSearchActions.isEmpty());
+}
+
+namespace
+{
+// Behaves like Firefox through libdbusmenu-glib (#440): opening a folder for
+// the first time fills it and renumbers the whole tree, the old ID then fails
+// with libdbusmenu's error, and LayoutUpdated(rev, 0) follows.
+class FirefoxLikeExporter final : public QDBusVirtualObject
+{
+public:
+    struct Node {
+        QString label;
+        bool submenu = false;
+        bool separator = false;
+        QStringList children;
+    };
+
+    explicit FirefoxLikeExporter(const QDBusConnection &connection)
+        : m_connection(connection)
+    {
+        add(QStringLiteral("file"), QStringLiteral("_File"), true, {QStringLiteral("newtab"), QStringLiteral("quit")});
+        add(QStringLiteral("newtab"), QStringLiteral("New _Tab"));
+        add(QStringLiteral("quit"), QStringLiteral("_Quit"));
+        add(QStringLiteral("bookmarks"),
+            QStringLiteral("_Bookmarks"),
+            true,
+            {QStringLiteral("showall"), QStringLiteral("sep"), QStringLiteral("work"), QStringLiteral("fun"), QStringLiteral("same1"), QStringLiteral("same2")});
+        add(QStringLiteral("showall"), QStringLiteral("Show _All Bookmarks"));
+        nodes[QStringLiteral("sep")].separator = true;
+        order << QStringLiteral("sep");
+        add(QStringLiteral("work"), QStringLiteral("Work"), true, {QStringLiteral("docs"), QStringLiteral("mail"), QStringLiteral("wiki")});
+        add(QStringLiteral("fun"), QStringLiteral("Fun"), true, {QStringLiteral("games")});
+        add(QStringLiteral("same1"), QStringLiteral("Same"));
+        add(QStringLiteral("same2"), QStringLiteral("Same"));
+        add(QStringLiteral("docs"), QStringLiteral("Docs"));
+        add(QStringLiteral("mail"), QStringLiteral("Mail"));
+        add(QStringLiteral("wiki"), QStringLiteral("Wiki"));
+        add(QStringLiteral("games"), QStringLiteral("Games"));
+        add(QStringLiteral("help"), QStringLiteral("_Help"), true, {QStringLiteral("about")});
+        add(QStringLiteral("about"), QStringLiteral("_About"));
+        rootChildren = {QStringLiteral("file"), QStringLiteral("bookmarks"), QStringLiteral("help")};
+        unfilled = {QStringLiteral("work"), QStringLiteral("fun")};
+    }
+
+    QString introspect(const QString &) const override
+    {
+        return {};
+    }
+
+    int idFor(const QString &key) const
+    {
+        return m_base + int(order.indexOf(key)) + 1;
+    }
+
+    QString keyFor(int id) const
+    {
+        const int index = id - m_base - 1;
+        if (index < 0 || index >= order.size() || removed.contains(order.at(index))) {
+            return {};
+        }
+        return order.at(index);
+    }
+
+    void renumberAndAnnounce()
+    {
+        // Like Firefox, new IDs never reuse old ones: jump past the whole tree.
+        m_base += 1000 + int(order.size());
+        ++m_revision;
+        QTimer::singleShot(0, [this] {
+            auto signal = QDBusMessage::createSignal(QString::fromLatin1(menuPath), QString::fromLatin1(menuInterface), QStringLiteral("LayoutUpdated"));
+            signal.setArguments({QVariant::fromValue(m_revision), 0});
+            m_connection.send(signal);
+        });
+    }
+
+    void resetCounts()
+    {
+        opened = 0;
+        aboutToShow = 0;
+        getLayout = 0;
+        unknownIdErrors = 0;
+    }
+
+    bool handleMessage(const QDBusMessage &message, const QDBusConnection &connection) override
+    {
+        if (message.interface() != QLatin1String(menuInterface)) {
+            return false;
+        }
+        const int id = message.arguments().at(0).toInt();
+        const QString key = id == 0 ? QStringLiteral("root") : keyFor(id);
+        if (key.isEmpty() && message.member() != QLatin1String("Event")) {
+            ++unknownIdErrors;
+            connection.send(message.createErrorReply(QStringLiteral("org.gtk.GDBus.UnmappedGError.Quark._LIBDBUSMENU_2dGLIB.Code0"),
+                                                     QStringLiteral("The ID supplied %1 does not refer to a menu item we have").arg(id)));
+            return true;
+        }
+        if (message.member() == QLatin1String("GetLayout")) {
+            ++getLayout;
+            DBusMenuLayoutItem root;
+            root.id = id;
+            const QStringList children = key == QLatin1String("root") ? rootChildren : (unfilled.contains(key) ? QStringList() : nodes.value(key).children);
+            for (const QString &child : children) {
+                if (removed.contains(child)) {
+                    continue;
+                }
+                const Node node = nodes.value(child);
+                DBusMenuLayoutItem item;
+                item.id = idFor(child);
+                if (node.separator) {
+                    item.properties.insert(QStringLiteral("type"), QStringLiteral("separator"));
+                } else {
+                    item.properties.insert(QStringLiteral("label"), node.label);
+                }
+                if (node.submenu) {
+                    item.properties.insert(QStringLiteral("children-display"), QStringLiteral("submenu"));
+                }
+                root.children.append(item);
+            }
+            connection.send(message.createReply({QVariant::fromValue(m_revision), QVariant::fromValue(root)}));
+            return true;
+        }
+        if (message.member() == QLatin1String("AboutToShow")) {
+            ++aboutToShow;
+            connection.send(message.createReply(QVariant(false)));
+            return true;
+        }
+        if (message.member() == QLatin1String("Event")) {
+            const QString name = message.arguments().at(1).toString();
+            events.append({id, name});
+            connection.send(message.createReply());
+            if (name == QLatin1String("opened")) {
+                ++opened;
+                if (!key.isEmpty() && key == renumberOnOpen && unfilled.contains(key)) {
+                    if (removeOnOpen) {
+                        removed.insert(key);
+                    } else {
+                        if (!renumberKeepsUnfilled) {
+                            unfilled.remove(key);
+                        }
+                        renumberAndAnnounce();
+                    }
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    QMap<QString, Node> nodes;
+    QStringList order;
+    QStringList rootChildren;
+    QSet<QString> unfilled;
+    QSet<QString> removed;
+    QString renumberOnOpen = QStringLiteral("work");
+    bool renumberKeepsUnfilled = false;
+    bool removeOnOpen = false;
+    QList<QPair<int, QString>> events;
+    int opened = 0;
+    int aboutToShow = 0;
+    int getLayout = 0;
+    int unknownIdErrors = 0;
+
+private:
+    void add(const QString &key, const QString &label, bool submenu = false, const QStringList &children = {})
+    {
+        nodes[key] = {label, submenu, false, children};
+        order << key;
+    }
+
+public:
+    void addBookmarks(int count)
+    {
+        for (int i = 0; i < count; ++i) {
+            const QString key = QStringLiteral("extra%1").arg(i);
+            add(key, QStringLiteral("Bookmark %1").arg(i));
+            nodes[QStringLiteral("bookmarks")].children.append(key);
+        }
+    }
+
+private:
+    QDBusConnection m_connection;
+    int m_base = 100;
+    quint32 m_revision = 1u;
+};
+
+QAction *findPlainAction(QMenu *menu, const QString &label, int skip = 0)
+{
+    const auto actions = menu->actions();
+    for (QAction *action : actions) {
+        if (plainLabel(action->text()) == label && skip-- == 0) {
+            return action;
+        }
+    }
+    return nullptr;
+}
+
+int actionId(const QAction *action)
+{
+    return action ? action->property("_dbusmenu_id").toInt() : -1;
+}
+}
+
+void AppMenuModelTest::firefoxRenumberKeepsOpenMenu()
+{
+    DBusMenuTypes_register();
+    const QString name = QStringLiteral("FirefoxLikeExporter");
+    const auto disconnectExporter = qScopeGuard([&] {
+        QDBusConnection::disconnectFromBus(name);
+    });
+    QDBusConnection connection = QDBusConnection::connectToBus(QDBusConnection::SessionBus, name);
+    QVERIFY(connection.isConnected());
+    FirefoxLikeExporter exporter(connection);
+    QVERIFY(connection.registerVirtualObject(QString::fromLatin1(menuPath), &exporter, QDBusConnection::SingleNode));
+    const auto unregisterExporter = qScopeGuard([&] {
+        connection.unregisterObject(QString::fromLatin1(menuPath), QDBusConnection::UnregisterNode);
+    });
+
+    AppMenuModel model;
+    auto *tasksModel = model.findChild<TaskManager::TasksModel *>();
+    QVERIFY(tasksModel);
+    QObject::disconnect(tasksModel, nullptr, &model, nullptr);
+    tasksModel->blockSignals(true);
+    model.updateApplicationMenu(connection.baseService(), QString::fromLatin1(menuPath));
+    const auto heading = [&](int row) {
+        return model.data(model.index(row, 0), AppMenuModel::ActionRole).value<QAction *>();
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(!model.usingDesktopFallback() && heading(1) && heading(1)->menu() && heading(1)->menu()->actions().size() == 6, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(heading(0)->menu()->actions().size() == 2, 5000);
+    const QList<QAction *> headings = {heading(0), heading(1), heading(2)};
+    QAction *quit = findPlainAction(heading(0)->menu(), QStringLiteral("Quit"));
+    QAction *same1 = findPlainAction(heading(1)->menu(), QStringLiteral("Same"));
+    QAction *same2 = findPlainAction(heading(1)->menu(), QStringLiteral("Same"), 1);
+    QVERIFY(quit && same1 && same2);
+
+    AppMenuApplet applet(nullptr, KPluginMetaData::fromJsonFile(QStringLiteral(METADATA_FILE)), {});
+    applet.setModel(&model);
+    QQuickWindow window;
+    QQuickItem context(window.contentItem());
+    context.setSize(QSizeF(80, 20));
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    applet.trigger(&context, 1);
+    QPointer<QMenu> popup = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+    QVERIFY(popup && popup->isVisible());
+    QCOMPARE(applet.currentIndex(), 1);
+
+    QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
+    QAction *work = findPlainAction(popup, QStringLiteral("Work"));
+    QVERIFY(work && work->menu());
+    QPointer<QMenu> folder = work->menu();
+    const int oldWorkId = actionId(work);
+    // Let the heading's own "opened" and AboutToShow arrive before counting.
+    const QPair<int, QString> headingOpened{exporter.idFor(QStringLiteral("bookmarks")), QStringLiteral("opened")};
+    QTRY_VERIFY_WITH_TIMEOUT(exporter.events.contains(headingOpened), 5000);
+    QTest::qWait(20);
+    exporter.resetCounts();
+
+    // The user opens a never-filled folder: Firefox fills it and renumbers.
+    QElapsedTimer latency;
+    latency.start();
+    folder->popup(QPoint(120, 40));
+    // Poll every millisecond: QTRY's 50 ms steps would hide the real latency.
+    while ((!folder || folder->actions().size() != 3 || !findPlainAction(folder, QStringLiteral("Mail"))) && latency.elapsed() < 5000) {
+        QTest::qWait(1);
+    }
+    QVERIFY(folder && folder->actions().size() == 3 && findPlainAction(folder, QStringLiteral("Mail")));
+    qInfo("renumbered folder filled after %.2f ms", latency.nsecsElapsed() / 1e6);
+    QVERIFY(folder->isVisible());
+    QVERIFY(popup && popup->isVisible());
+    QCOMPARE(applet.currentIndex(), 1);
+    QCOMPARE(resetSpy.count(), 0);
+    QCOMPARE(heading(0), headings.at(0));
+    QCOMPARE(heading(1), headings.at(1));
+    QCOMPARE(heading(2), headings.at(2));
+    QCOMPARE(findPlainAction(popup, QStringLiteral("Work")), work);
+    QCOMPARE(actionId(work), exporter.idFor(QStringLiteral("work")));
+    QVERIFY(actionId(work) != oldWorkId);
+    QCOMPARE(exporter.unknownIdErrors, 1);
+    // Only the user's own open; no AboutToShow or "opened" caused by the renumber.
+    // The folder's one AboutToShow used the old ID and is the error counted
+    // above; none was sent with a new ID.
+    QCOMPARE(exporter.opened, 1);
+    QCOMPARE(exporter.aboutToShow, 0);
+
+    // Clicks use the current ID, also in a hidden, already loaded submenu and
+    // for duplicate labels, which keep their order.
+    QTRY_COMPARE_WITH_TIMEOUT(actionId(quit), exporter.idFor(QStringLiteral("quit")), 5000);
+    QCOMPARE(actionId(same1), exporter.idFor(QStringLiteral("same1")));
+    QCOMPARE(actionId(same2), exporter.idFor(QStringLiteral("same2")));
+    findPlainAction(folder, QStringLiteral("Mail"))->trigger();
+    quit->trigger();
+    const QPair<int, QString> mailClick{exporter.idFor(QStringLiteral("mail")), QStringLiteral("clicked")};
+    const QPair<int, QString> quitClick{exporter.idFor(QStringLiteral("quit")), QStringLiteral("clicked")};
+    QTRY_VERIFY_WITH_TIMEOUT(exporter.events.contains(mailClick) && exporter.events.contains(quitClick), 5000);
+
+    // Ten more renumbers: no resets, no AboutToShow or "opened", and one
+    // GetLayout for the root plus each loaded submenu (3 headings + 1 folder).
+    for (int round = 0; round < 10; ++round) {
+        exporter.resetCounts();
+        exporter.renumberAndAnnounce();
+        QTRY_COMPARE_WITH_TIMEOUT(actionId(findPlainAction(folder, QStringLiteral("Mail"))), exporter.idFor(QStringLiteral("mail")), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(actionId(quit), exporter.idFor(QStringLiteral("quit")), 5000);
+        QTest::qWait(20);
+        QCOMPARE(exporter.opened, 0);
+        QCOMPARE(exporter.aboutToShow, 0);
+        QVERIFY2(exporter.getLayout <= 5, qPrintable(QString::number(exporter.getLayout)));
+        QCOMPARE(exporter.unknownIdErrors, 0);
+    }
+    QCOMPARE(resetSpy.count(), 0);
+    QVERIFY(popup && popup->isVisible());
+    QVERIFY(folder && folder->isVisible());
+    QCOMPARE(heading(1), headings.at(1));
+
+    // Two renumbers back to back, as at 27.36 s in the Firefox log.
+    exporter.renumberAndAnnounce();
+    exporter.renumberAndAnnounce();
+    QTRY_COMPARE_WITH_TIMEOUT(actionId(findPlainAction(folder, QStringLiteral("Mail"))), exporter.idFor(QStringLiteral("mail")), 5000);
+    QTRY_COMPARE_WITH_TIMEOUT(actionId(quit), exporter.idFor(QStringLiteral("quit")), 5000);
+    QCOMPARE(actionId(same2), exporter.idFor(QStringLiteral("same2")));
+    QCOMPARE(resetSpy.count(), 0);
+    QVERIFY(popup && popup->isVisible() && folder && folder->isVisible());
+
+    // A rekeyed item that is then removed must leave no dangling entry:
+    // a property update for its last ID would touch freed memory (ASan).
+    QPointer<QAction> removedSame = same2;
+    const int lastSameId = actionId(same2);
+    exporter.removed.insert(QStringLiteral("same2"));
+    exporter.renumberAndAnnounce();
+    QTRY_VERIFY_WITH_TIMEOUT(removedSame.isNull(), 5000);
+    {
+        const DBusMenuItemList updated{{lastSameId, {{QStringLiteral("label"), QStringLiteral("Gone")}}}};
+        auto signal = QDBusMessage::createSignal(QString::fromLatin1(menuPath), QString::fromLatin1(menuInterface), QStringLiteral("ItemsPropertiesUpdated"));
+        signal.setArguments({QVariant::fromValue(updated), QVariant::fromValue(DBusMenuItemKeysList{})});
+        QVERIFY(connection.send(signal));
+    }
+    QTRY_COMPARE_WITH_TIMEOUT(actionId(same1), exporter.idFor(QStringLiteral("same1")), 5000);
+    QTest::qWait(20);
+    QCOMPARE(resetSpy.count(), 0);
+
+    // A heading whose label changed is a different item and is recreated.
+    folder->hide();
+    popup->hide();
+    QTRY_COMPARE_WITH_TIMEOUT(applet.currentIndex(), -1, 5000);
+    exporter.nodes[QStringLiteral("help")].label = QStringLiteral("_Hilfe");
+    exporter.renumberAndAnnounce();
+    QTRY_VERIFY_WITH_TIMEOUT(heading(2) && plainLabel(heading(2)->text()) == QStringLiteral("Hilfe"), 5000);
+    QVERIFY(heading(2) != headings.at(2));
+    QCOMPARE(heading(1), headings.at(1));
+}
+
+void AppMenuModelTest::unknownIdWithoutRenumber_data()
+{
+    QTest::addColumn<bool>("removeOnOpen");
+    QTest::newRow("item-removed-no-renumber") << true;
+    QTest::newRow("renumbered-folder-still-unfilled") << false;
+}
+
+void AppMenuModelTest::unknownIdWithoutRenumber()
+{
+    QFETCH(bool, removeOnOpen);
+    DBusMenuTypes_register();
+    const QString name = QStringLiteral("FirefoxLikeRemovalExporter");
+    const auto disconnectExporter = qScopeGuard([&] {
+        QDBusConnection::disconnectFromBus(name);
+    });
+    QDBusConnection connection = QDBusConnection::connectToBus(QDBusConnection::SessionBus, name);
+    QVERIFY(connection.isConnected());
+    FirefoxLikeExporter exporter(connection);
+    exporter.removeOnOpen = removeOnOpen;
+    exporter.renumberKeepsUnfilled = !removeOnOpen;
+    QVERIFY(connection.registerVirtualObject(QString::fromLatin1(menuPath), &exporter, QDBusConnection::SingleNode));
+    const auto unregisterExporter = qScopeGuard([&] {
+        connection.unregisterObject(QString::fromLatin1(menuPath), QDBusConnection::UnregisterNode);
+    });
+
+    AppMenuModel model;
+    auto *tasksModel = model.findChild<TaskManager::TasksModel *>();
+    QVERIFY(tasksModel);
+    QObject::disconnect(tasksModel, nullptr, &model, nullptr);
+    tasksModel->blockSignals(true);
+    model.updateApplicationMenu(connection.baseService(), QString::fromLatin1(menuPath));
+    const auto heading = [&](int row) {
+        return model.data(model.index(row, 0), AppMenuModel::ActionRole).value<QAction *>();
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(!model.usingDesktopFallback() && heading(1) && heading(1)->menu() && heading(1)->menu()->actions().size() == 6, 5000);
+
+    QAction *work = findPlainAction(heading(1)->menu(), QStringLiteral("Work"));
+    QVERIFY(work && work->menu());
+    QPointer<QMenu> folder = work->menu();
+    exporter.resetCounts();
+    QElapsedTimer elapsed;
+    elapsed.start();
+    folder->popup(QPoint(120, 40));
+    QVERIFY(folder->isVisible());
+    while (folder && folder->isVisible() && elapsed.elapsed() < 5000) {
+        QTest::qWait(1);
+    }
+    QVERIFY(!folder || !folder->isVisible());
+    const qint64 closedAfter = elapsed.elapsed();
+    qInfo("empty folder closed after %lld ms", static_cast<long long>(closedAfter));
+    if (removeOnOpen) {
+        // No renumber came: the 250 ms wait expires, then it closes as before.
+        QVERIFY2(closedAfter >= 200 && closedAfter < 2000, qPrintable(QString::number(closedAfter)));
+    } else {
+        // Renumbered but still empty: closes as soon as the new layout arrives.
+        QVERIFY2(closedAfter < 200, qPrintable(QString::number(closedAfter)));
+    }
+    QCOMPARE(exporter.opened, 1);
+    QVERIFY(folder.isNull() || folder->actions().isEmpty());
+}
+
+// Measurement for #440, run only with PLATINUM_MENU_BENCH=1. Environment:
+// BENCH_ITEMS extra Bookmarks items, BENCH_REVERSE reverses them on every
+// renumber, BENCH_ROUNDS renumbers to time and measure.
+void AppMenuModelTest::renumberCost()
+{
+    if (!qEnvironmentVariableIsSet("PLATINUM_MENU_BENCH")) {
+        QSKIP("Set PLATINUM_MENU_BENCH=1 to measure renumber cost");
+    }
+    const int items = qEnvironmentVariableIntValue("BENCH_ITEMS");
+    const bool reverse = qEnvironmentVariableIntValue("BENCH_REVERSE") != 0;
+    const int rounds = qEnvironmentVariableIsSet("BENCH_ROUNDS") ? qEnvironmentVariableIntValue("BENCH_ROUNDS") : 100;
+    DBusMenuTypes_register();
+    const QString name = QStringLiteral("FirefoxLikeBenchExporter");
+    const auto disconnectExporter = qScopeGuard([&] {
+        QDBusConnection::disconnectFromBus(name);
+    });
+    QDBusConnection connection = QDBusConnection::connectToBus(QDBusConnection::SessionBus, name);
+    FirefoxLikeExporter exporter(connection);
+    exporter.addBookmarks(items);
+    exporter.unfilled.remove(QStringLiteral("work"));
+    QVERIFY(connection.registerVirtualObject(QString::fromLatin1(menuPath), &exporter, QDBusConnection::SingleNode));
+    const auto unregisterExporter = qScopeGuard([&] {
+        connection.unregisterObject(QString::fromLatin1(menuPath), QDBusConnection::UnregisterNode);
+    });
+
+    AppMenuModel model;
+    auto *tasksModel = model.findChild<TaskManager::TasksModel *>();
+    QObject::disconnect(tasksModel, nullptr, &model, nullptr);
+    tasksModel->blockSignals(true);
+    model.updateApplicationMenu(connection.baseService(), QString::fromLatin1(menuPath));
+    const auto heading = [&](int row) {
+        return model.data(model.index(row, 0), AppMenuModel::ActionRole).value<QAction *>();
+    };
+    const auto current = [&] {
+        QAction *file = heading(0);
+        QAction *bookmarks = heading(1);
+        if (!file || !file->menu() || !bookmarks || !bookmarks->menu()) {
+            return false;
+        }
+        QAction *quit = findPlainAction(file->menu(), QStringLiteral("Quit"));
+        QAction *last = bookmarks->menu()->actions().isEmpty() ? nullptr : bookmarks->menu()->actions().constLast();
+        return quit && actionId(quit) == exporter.idFor(QStringLiteral("quit")) && last
+            && bookmarks->menu()->actions().size() == 6 + items
+            && exporter.keyFor(actionId(last)) == exporter.nodes.value(QStringLiteral("bookmarks")).children.constLast();
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(!model.usingDesktopFallback() && current(), 10000);
+    QAction *work = findPlainAction(heading(1)->menu(), QStringLiteral("Work"));
+    work->menu()->popup(QPoint(120, 40));
+    QTRY_COMPARE_WITH_TIMEOUT(work->menu()->actions().size(), 3, 5000);
+    work->menu()->hide();
+    QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
+
+    const auto countActions = [&] {
+        int count = 0;
+        const auto menus = QApplication::allWidgets();
+        for (QWidget *widget : menus) {
+            if (auto *menu = qobject_cast<QMenu *>(widget)) {
+                count += menu->actions().size();
+            }
+        }
+        return count;
+    };
+    int headingReplacements = 0;
+    int bookmarkReplacements = 0;
+    const auto renumberOnce = [&] {
+        const QPointer<QAction> before = heading(1);
+        const QPointer<QAction> firstBookmark = before && before->menu() && before->menu()->actions().size() > 6 ? before->menu()->actions().at(6) : nullptr;
+        if (reverse) {
+            QStringList &children = exporter.nodes[QStringLiteral("bookmarks")].children;
+            std::reverse(children.begin() + 6, children.end());
+        }
+        exporter.renumberAndAnnounce();
+        QElapsedTimer guard;
+        guard.start();
+        while (!current() && guard.elapsed() < 10000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents | QEventLoop::WaitForMoreEvents, 1);
+        }
+        QTest::qWait(2);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        headingReplacements += heading(1) != before.data() ? 1 : 0;
+        bookmarkReplacements += firstBookmark.isNull() ? 1 : 0;
+    };
+    for (int i = 0; i < 20; ++i) {
+        renumberOnce();
+    }
+    malloc_trim(0);
+    const size_t heapBefore = mallinfo2().uordblks;
+    const int actionsBefore = countActions();
+    const int widgetsBefore = QApplication::allWidgets().size();
+    timespec cpuStart{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpuStart);
+    QList<double> wall;
+    for (int i = 0; i < rounds; ++i) {
+        QElapsedTimer timer;
+        timer.start();
+        renumberOnce();
+        wall << timer.nsecsElapsed() / 1e6;
+    }
+    timespec cpuEnd{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpuEnd);
+    malloc_trim(0);
+    std::sort(wall.begin(), wall.end());
+    const double cpuMs = (cpuEnd.tv_sec - cpuStart.tv_sec) * 1e3 + (cpuEnd.tv_nsec - cpuStart.tv_nsec) / 1e6;
+    qInfo("BENCH items=%d reverse=%d rounds=%d: wall median %.2f ms p95 %.2f ms; main thread CPU %.3f ms per renumber; "
+          "heap %+.1f KiB; menu actions %d -> %d; widgets %d -> %d; model resets %lld; heading replaced %d, first bookmark replaced %d",
+          items,
+          reverse,
+          rounds,
+          wall.at(wall.size() / 2),
+          wall.at(wall.size() * 95 / 100),
+          cpuMs / rounds,
+          (double(mallinfo2().uordblks) - double(heapBefore)) / 1024.0,
+          actionsBefore,
+          countActions(),
+          widgetsBefore,
+          int(QApplication::allWidgets().size()),
+          static_cast<long long>(resetSpy.count()),
+          headingReplacements,
+          bookmarkReplacements);
 }
 
 QTEST_MAIN(AppMenuModelTest)

@@ -15,9 +15,11 @@
 #include <QActionGroup>
 #include <QCoreApplication>
 #include <QDBusConnection>
+#include <QDBusError>
 #include <QDBusInterface>
 #include <QDBusReply>
 #include <QDBusVariant>
+#include <QDeadlineTimer>
 #include <QDebug>
 #include <QFont>
 #include <QMenu>
@@ -27,8 +29,10 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QWidgetAction>
+#include <algorithm>
 #include <array>
 #include <utility>
+#include <vector>
 
 #include "dbusmenushortcut_p.h"
 #include "dbusmenutypes_p.h"
@@ -49,6 +53,137 @@ static QTime sChrono;
 static constexpr const char *DBUSMENU_PROPERTY_ID = "_dbusmenu_id";
 static constexpr const char *DBUSMENU_PROPERTY_ICON_NAME = "_dbusmenu_icon_name";
 static constexpr const char *DBUSMENU_PROPERTY_ICON_DATA = "_dbusmenu_icon_data";
+
+// Platinum (#440): some exporters, such as Firefox through libdbusmenu-glib,
+// rebuild their whole tree with new IDs when a folder is first filled. Items
+// whose IDs vanish are matched to the incoming unknown IDs and kept, so open
+// menus and borrowed popup actions survive the renumber.
+static constexpr int RENUMBER_WAIT_MS = 250;
+static constexpr qsizetype REKEY_LCS_MAX_CELLS = 250000;
+
+static QString plainMenuLabel(const QString &text)
+{
+    if (!text.contains(QLatin1Char('&'))) {
+        return text;
+    }
+    QString plain;
+    plain.reserve(text.size());
+    for (qsizetype i = 0; i < text.size(); ++i) {
+        if (text.at(i) != QLatin1Char('&')) {
+            plain.append(text.at(i));
+        } else if (i + 1 < text.size() && text.at(i + 1) == QLatin1Char('&')) {
+            plain.append(QLatin1Char('&'));
+            ++i;
+        }
+    }
+    return plain;
+}
+
+// libdbusmenu-glib's reply for an ID that is not (or no longer) in its tree.
+static bool isUnknownIdError(const QDBusError &error)
+{
+    return error.isValid() && error.message().contains(QLatin1String("does not refer to a menu item"));
+}
+
+struct ItemSignature {
+    QString label;
+    bool separator = false;
+    bool submenu = false;
+    int toggle = 0; // 0 none, 1 checkmark, 2 radio
+    bool operator==(const ItemSignature &other) const
+    {
+        return separator == other.separator && submenu == other.submenu && toggle == other.toggle && label == other.label;
+    }
+};
+
+static size_t qHash(const ItemSignature &signature, size_t seed = 0)
+{
+    return qHashMulti(seed, signature.label, signature.separator, signature.submenu, signature.toggle);
+}
+
+// Pairs incoming[i] with previous[j] in order, one-to-one, only for equal
+// signatures. Identical lists take an O(n) path. Otherwise a longest common
+// subsequence is used up to REKEY_LCS_MAX_CELLS (about 1 MB of uint16), and an
+// O(n + m) greedy in-order match beyond that.
+static std::vector<std::pair<qsizetype, qsizetype>> alignSignatures(const QList<ItemSignature> &incoming,
+                                                                    const QList<ItemSignature> &previous)
+{
+    std::vector<std::pair<qsizetype, qsizetype>> pairs;
+    const qsizetype n = incoming.size();
+    const qsizetype m = previous.size();
+    if (n == 0 || m == 0) {
+        return pairs;
+    }
+    if (incoming == previous) {
+        pairs.reserve(n);
+        for (qsizetype i = 0; i < n; ++i) {
+            pairs.emplace_back(i, i);
+        }
+        return pairs;
+    }
+    if (n * m <= REKEY_LCS_MAX_CELLS) {
+        // Compare precomputed hashes first, so the table costs integer
+        // comparisons rather than string comparisons.
+        std::vector<size_t> incomingHashes;
+        std::vector<size_t> previousHashes;
+        incomingHashes.reserve(n);
+        previousHashes.reserve(m);
+        for (const ItemSignature &signature : incoming) {
+            incomingHashes.push_back(qHash(signature));
+        }
+        for (const ItemSignature &signature : previous) {
+            previousHashes.push_back(qHash(signature));
+        }
+        const auto same = [&](qsizetype i, qsizetype j) {
+            return incomingHashes[i] == previousHashes[j] && incoming.at(i) == previous.at(j);
+        };
+        // n * m <= 250000 keeps min(n, m) <= 500, so uint16 cannot overflow.
+        const qsizetype width = m + 1;
+        std::vector<quint16> table(static_cast<size_t>((n + 1) * width), 0);
+        for (qsizetype i = n - 1; i >= 0; --i) {
+            for (qsizetype j = m - 1; j >= 0; --j) {
+                table[i * width + j] = same(i, j)
+                    ? static_cast<quint16>(table[(i + 1) * width + j + 1] + 1)
+                    : std::max(table[(i + 1) * width + j], table[i * width + j + 1]);
+            }
+        }
+        qsizetype i = 0;
+        qsizetype j = 0;
+        while (i < n && j < m) {
+            if (same(i, j)) {
+                pairs.emplace_back(i++, j++);
+            } else if (table[(i + 1) * width + j] >= table[i * width + j + 1]) {
+                ++i;
+            } else {
+                ++j;
+            }
+        }
+        return pairs;
+    }
+    QHash<ItemSignature, QList<qsizetype>> positions;
+    positions.reserve(m);
+    for (qsizetype j = 0; j < m; ++j) {
+        positions[previous.at(j)].append(j);
+    }
+    QHash<ItemSignature, qsizetype> cursors;
+    qsizetype last = -1;
+    for (qsizetype i = 0; i < n; ++i) {
+        const ItemSignature &key = incoming.at(i);
+        const auto found = positions.constFind(key);
+        if (found == positions.constEnd()) {
+            continue;
+        }
+        qsizetype &cursor = cursors[key];
+        while (cursor < found->size() && found->at(cursor) <= last) {
+            ++cursor;
+        }
+        if (cursor < found->size()) {
+            last = found->at(cursor++);
+            pairs.emplace_back(i, last);
+        }
+    }
+    return pairs;
+}
 
 static QAction *createKdeTitle(QAction *action, QWidget *parent)
 {
@@ -94,6 +229,154 @@ public:
 
     QSet<int> m_pendingLayoutUpdates;
 
+    // A visible "Loading…" submenu whose ID the exporter no longer knows.
+    // It stays open until a renumber moves it to its new ID (#440).
+    struct RenumberWait {
+        QPointer<QAction> loading;
+        QDeadlineTimer deadline;
+    };
+    QHash<int, RenumberWait> m_renumberWaits;
+    QTimer m_renumberWaitTimer;
+
+    ItemSignature signatureForLayout(const QVariantMap &map) const
+    {
+        ItemSignature signature;
+        signature.separator = map.value(QStringLiteral("type")).toString() == QLatin1String("separator");
+        if (!signature.separator) {
+            signature.label = plainMenuLabel(swapMnemonicChar(map.value(QStringLiteral("label")).toString(), u'_', u'&'));
+        }
+        signature.submenu = map.value(QStringLiteral("children-display")).toString() == QLatin1String("submenu");
+        const QString toggleType = map.value(QStringLiteral("toggle-type")).toString();
+        signature.toggle = toggleType.isEmpty() ? 0 : (toggleType == QLatin1String("radio") ? 2 : 1);
+        return signature;
+    }
+
+    ItemSignature signatureForAction(int id, const QAction *action) const
+    {
+        ItemSignature signature;
+        signature.separator = action->isSeparator();
+        if (!signature.separator) {
+            signature.label = plainMenuLabel(action->text());
+        }
+        signature.submenu = m_ownedSubmenus.contains(id);
+        signature.toggle = !action->isCheckable() ? 0 : (action->actionGroup() ? 2 : 1);
+        return signature;
+    }
+
+    // Moves an action to the exporter's new ID. Returns true when its submenu
+    // must be fetched again under that ID (it was loaded, loading or waiting).
+    bool rekeyAction(int oldId, int newId, QAction *action)
+    {
+        m_actionForId.remove(oldId);
+        m_actionForId.insert(newId, action);
+        action->setProperty(DBUSMENU_PROPERTY_ID, newId);
+        bool needsLayout = m_appliedLayouts.remove(oldId) > 0;
+        m_pendingLayoutUpdates.remove(oldId);
+        if (QMenu *owned = m_ownedSubmenus.take(oldId)) {
+            m_ownedSubmenus.insert(newId, owned);
+        }
+        if (const auto loading = m_loadingActions.take(oldId)) {
+            m_loadingActions.insert(newId, loading);
+            needsLayout = true;
+        }
+        if (m_renumberWaits.remove(oldId) > 0) {
+            needsLayout = true;
+        }
+        return needsLayout && m_ownedSubmenus.contains(newId);
+    }
+
+    // Rekeys the parent's actions whose IDs are absent from the incoming
+    // layout to incoming IDs that are unknown, when their signatures align.
+    // Exporters with stable IDs return before doing any work.
+    QList<int> rekeyRenumberedChildren(int parentId, QMenu *menu, QMenu *owner, const QList<DBusMenuLayoutItem> &children, const QSet<int> &incomingIds)
+    {
+        QList<qsizetype> unknown;
+        QList<ItemSignature> unknownSignatures;
+        for (qsizetype i = 0; i < children.size(); ++i) {
+            const DBusMenuLayoutItem &item = children.at(i);
+            // KDE titles are always recreated (actionNeedsRecreate).
+            if (!m_actionForId.contains(item.id) && !item.properties.value(QStringLiteral("x-kde-title")).toBool()) {
+                unknown.append(i);
+                unknownSignatures.append(signatureForLayout(item.properties));
+            }
+        }
+        if (unknown.isEmpty()) {
+            return {};
+        }
+
+        QList<QAction *> candidates;
+        QList<int> candidateIds;
+        QList<ItemSignature> candidateSignatures;
+        const QAction *loading = m_loadingActions.value(parentId);
+        const auto actions = menu->actions();
+        for (QAction *action : actions) {
+            const int id = action->property(DBUSMENU_PROPERTY_ID).toInt();
+            if (action == loading || incomingIds.contains(id) || m_actionForId.value(id) != action || action->parent() != owner
+                || qobject_cast<QWidgetAction *>(action)) {
+                continue;
+            }
+            candidates.append(action);
+            candidateIds.append(id);
+            candidateSignatures.append(signatureForAction(id, action));
+        }
+        if (candidates.isEmpty()) {
+            return {};
+        }
+
+        QList<int> needsLayout;
+        for (const auto &[incomingIndex, candidateIndex] : alignSignatures(unknownSignatures, candidateSignatures)) {
+            const int newId = children.at(unknown.at(incomingIndex)).id;
+            if (rekeyAction(candidateIds.at(candidateIndex), newId, candidates.at(candidateIndex))) {
+                needsLayout.append(newId);
+            }
+        }
+        return needsLayout;
+    }
+
+    bool beginRenumberWait(int id, QAction *loading)
+    {
+        if (!loading || m_loadingActions.value(id) != loading) {
+            return false;
+        }
+        m_renumberWaits.insert(id, {loading, QDeadlineTimer(RENUMBER_WAIT_MS)});
+        scheduleRenumberWaitTimer();
+        return true;
+    }
+
+    void scheduleRenumberWaitTimer()
+    {
+        if (m_renumberWaits.isEmpty()) {
+            m_renumberWaitTimer.stop();
+            return;
+        }
+        qint64 next = RENUMBER_WAIT_MS;
+        for (const RenumberWait &wait : std::as_const(m_renumberWaits)) {
+            next = std::min(next, wait.deadline.remainingTime());
+        }
+        m_renumberWaitTimer.start(static_cast<int>(std::max<qint64>(0, next)));
+    }
+
+    // No renumber arrived: behave as for any failed load.
+    void expireRenumberWaits()
+    {
+        QList<std::pair<int, QPointer<QAction>>> expired;
+        for (auto it = m_renumberWaits.begin(); it != m_renumberWaits.end();) {
+            if (it->deadline.hasExpired()) {
+                expired.append({it.key(), it->loading});
+                it = m_renumberWaits.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (const auto &[id, loading] : std::as_const(expired)) {
+            if (QMenu *menu = menuForId(id)) {
+                finishLoading(id, menu, loading);
+                Q_EMIT q->menuUpdated(menu);
+            }
+        }
+        scheduleRenumberWaitTimer();
+    }
+
     static bool isOlderRevision(quint32 incoming, quint32 applied)
     {
         return incoming != applied && static_cast<quint32>(applied - incoming) < 0x80000000u;
@@ -132,6 +415,7 @@ public:
             m_ownedSubmenus.remove(id);
             m_loadingActions.remove(id);
             m_appliedLayouts.remove(id);
+            m_renumberWaits.remove(id);
         }
     }
 
@@ -384,6 +668,10 @@ DBusMenuImporter::DBusMenuImporter(const QString &service, const QString &path, 
 
     d->m_pendingLayoutUpdateTimer.setSingleShot(true);
     connect(&d->m_pendingLayoutUpdateTimer, &QTimer::timeout, this, &DBusMenuImporter::processPendingLayoutUpdates);
+    d->m_renumberWaitTimer.setSingleShot(true);
+    connect(&d->m_renumberWaitTimer, &QTimer::timeout, this, [this] {
+        d->expireRenumberWaits();
+    });
 
     connect(d->m_interface, &DBusMenuInterface::LayoutUpdated, this, &DBusMenuImporter::slotLayoutUpdated);
     connect(d->m_interface, &DBusMenuInterface::ItemActivationRequested, this, &DBusMenuImporter::slotItemActivationRequested);
@@ -505,6 +793,9 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher, Q
     QDBusPendingReply<uint, DBusMenuLayoutItem> reply = *watcher;
     if (!reply.isValid()) {
         qDebug(DBUSMENUQT) << reply.error().message();
+        if (menu && isUnknownIdError(reply.error()) && d->beginRenumberWait(parentId, loading)) {
+            return; // A renumber is likely on its way (#440).
+        }
         if (menu) {
             d->finishLoading(parentId, menu, loading);
             Q_EMIT menuUpdated(menu);
@@ -541,6 +832,7 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher, Q
         return;
     }
     d->m_appliedLayouts.insert(parentId, {revision, requestSequence});
+    const QList<int> renumberedSubmenus = d->rekeyRenumberedChildren(parentId, menu, owner, rootItem.children, newDBusMenuItemIds);
     int position = 0;
     for (const DBusMenuLayoutItem &dbusMenuItem : std::as_const(rootItem.children)) {
         DBusMenuImporterPrivate::ActionForId::Iterator it = d->m_actionForId.find(dbusMenuItem.id);
@@ -554,12 +846,13 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher, Q
             action = d->createAction(id, dbusMenuItem.properties, owner);
             d->m_actionForId.insert(id, action);
 
-            connect(action, &QObject::destroyed, this, [this, id, action]() {
-                d->forgetAction(id, action);
+            // Read the ID when needed: a renumber can change it (#440).
+            connect(action, &QObject::destroyed, this, [this, action]() {
+                d->forgetAction(action->property(DBUSMENU_PROPERTY_ID).toInt(), action);
             });
 
-            connect(action, &QAction::triggered, this, [id, this]() {
-                actionActivated(id);
+            connect(action, &QAction::triggered, this, [this, action]() {
+                actionActivated(action->property(DBUSMENU_PROPERTY_ID).toInt());
             });
 
             if (QMenu *menuAction = action->menu()) {
@@ -602,6 +895,15 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher, Q
     // A populated layout can arrive ahead of the AboutToShow reply.
     d->finishLoading(parentId, menu, rootItem.children.isEmpty() ? loading : d->m_loadingActions.value(parentId).data());
     Q_EMIT menuUpdated(menu);
+
+    // Children of renumbered submenus still carry old IDs. Fetch each loaded,
+    // loading or waiting one once under its new ID, without AboutToShow or
+    // "opened", which is what makes Firefox renumber (#440).
+    for (int id : renumberedSubmenus) {
+        if (d->m_ownedSubmenus.contains(id)) {
+            d->refresh(id, d->m_loadingActions.value(id));
+        }
+    }
 }
 
 void DBusMenuImporter::actionActivated(int id)
@@ -659,6 +961,9 @@ void DBusMenuImporter::slotAboutToShowDBusCallFinished(QDBusPendingCallWatcher *
     QDBusPendingReply<bool> reply = *watcher;
     if (reply.isError()) {
         qDebug(DBUSMENUQT) << "Call to AboutToShow() failed:" << reply.error().message();
+        if (isUnknownIdError(reply.error()) && d->beginRenumberWait(id, loading)) {
+            return; // A renumber is likely on its way (#440).
+        }
         d->finishLoading(id, menu, loading);
         Q_EMIT menuUpdated(menu);
         return;
@@ -681,6 +986,7 @@ void DBusMenuImporter::slotMenuAboutToHide()
     Q_ASSERT(action);
 
     int id = action->property(DBUSMENU_PROPERTY_ID).toInt();
+    d->m_renumberWaits.remove(id);
     if (auto loading = d->m_loadingActions.take(id)) {
         menu->removeAction(loading);
         loading->deleteLater();
