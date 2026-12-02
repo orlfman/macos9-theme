@@ -2,6 +2,10 @@
 
 Newest first. Format and rules: AGENTS.md "CHANGELOG entries".
 
+## 2026-12-01, Claude Code (Claude Opus 5.5) — fix #441: refresh only visible submenus after a renumber
+
+`dbusmenuimporter.cpp`: after a renumber, only visible, loading or waiting submenus (and parents of visible ones) are fetched right away. Hidden loaded ones are marked stale and fetched when opened or searched (new `refreshStaleMenus()`, called from `AppMenuModel` Search). Also fixed loaded submenus losing that status after a refresh raced with a renumber. Requests per renumber are now 1 regardless of loaded folders (committed code: 4 in the benchmark, 10–35 live). Tests and benchmark updated. Release, ASan/UBSan and 20 repeats pass, and the old importer fails the new check. Copied to the standalone repo (8/8). Installed at 23:09, and the user reviewed it on the desktop ("Looks good"). Committed and pushed in both repos at the user's request.
+
 ## 2026-12-01, Claude Code (Claude Opus 5.5) — fix #442: empty Firefox folders
 
 From the user's screencast: empty folders showed nothing after "Loading…", and empty folders whose `children-display` libdbusmenu-glib had dropped lost their submenu. `dbusmenuimporter.cpp` now keeps existing submenus, and shows a disabled "(Empty)" ("(Vide)" in French) in a visible submenu whose layout is empty, keeping it open. Updated 3 tests and added a check. Release, ASan/UBSan and 20 repeats pass, and the old importer fails the 5 affected checks. Copied to the standalone repo (8/8). Installed at 22:49, and the user reviewed it on the desktop ("Looks good"). Committed and pushed in both repos at the user's request.

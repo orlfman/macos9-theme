@@ -3,6 +3,16 @@
 Rules: AGENTS.md "Audits". Newest sections first. Finding numbers run across
 the whole project and are never reused.
 
+## 2026-12-01, Claude Code (Claude Opus 5.5) — fix #441 (lazy submenu refresh after a renumber)
+
+**#441 fixed (installed 23:09 and reviewed by the user on the live desktop: "Looks good").** After a renumber, `rekeyAction()` in `third_party/libdbusmenuqt/dbusmenuimporter.cpp` requests `GetLayout(newId)` right away only for a submenu that's loading, waiting, visible, or has a visible submenu nested inside it. Other loaded submenus go into `m_staleSubmenus`. A stale submenu is fetched when it's next opened (`slotMenuAboutToShow`, with its items still showing, so there's no "Loading…" flash), or when Search is used. `AppMenuModel::insertSearchActionsIntoMenu()` calls the new `DBusMenuImporter::refreshStaleMenus()`, which also fetches stale submenus uncovered in the next 250 ms, so search results trigger current IDs.
+
+- **Second bug found while measuring (same fix).** A refresh that raced with another renumber failed with the unknown ID error and left no applied layout, so the submenu stopped being treated as loaded. In `7e470d5`/`9bc1d2c` its items then kept old IDs until the next renumber that happened to reload them. Now a submenu counts as loaded if it has applied history, is stale, or has any real items.
+- **Tests.** `firefoxRenumberKeepsOpenMenu` now checks that the hidden File menu keeps its old IDs after a renumber, that Search updates them, and that opening the stale heading updates them without "Loading…" so a click reaches the current ID. Each renumber with a visible heading and folder needs at most 3 `GetLayout`s (it was 5). The `renumberCost` benchmark gained `BENCH_FOLDERS` (folders opened before timing) and `BENCH_SETTLE_MS`, and reports `GetLayout`/`AboutToShow` per renumber. With the committed importer, the new hidden-menu check fails.
+- **Results** (offscreen, Release, 60 renumbers, nothing open): **1.0 `GetLayout` per renumber with 0, 10, 30 or 100 loaded folders**, compared with 4.0 for `9bc1d2c`, which this benchmark understates because of the bug above. In the live log it grew from 10 to 35. CPU per renumber was 1.4–2.0 ms vs 1.4–2.7 ms (noisy), and heap growth +0.9–2.0 KiB vs +4.1–25.5 KiB. Folder fill (10.5 ms), "(Empty)" (13 ms) and removed-folder close (266 ms) times are unchanged.
+
+**Checks.** Release with `-Werror`: no warnings, CTest 9/9, and 20 repeats of `appmenumodel`/`appmenuapplet` passed. ASan/UBSan: CTest 9/9 and two benchmark configurations (30 folders; 300 reversed items) with 0 reports. Standalone repo: CTest 8/8. **Limits:** offscreen only, and not installed or reviewed live. A Search started within one round trip after a renumber can still return stale items for a few milliseconds.
+
 ## 2026-12-01, Claude Code (Claude Opus 5.5) — empty folders in Firefox (#442)
 
 The user's screencast (`~/Videos/Screencasts/Screencast_20261201_222856.webm`, 51 s) showed two empty-folder problems. Only menu behavior is noted here, not bookmark or history names.
