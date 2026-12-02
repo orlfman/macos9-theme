@@ -134,7 +134,9 @@ for the parent being refreshed:
 2. Compare each pair's **signature**: label without mnemonic markers,
    separator or not, submenu or not, toggle type and `x-kde-title`. Use the
    mnemonic stripping that #433 added to Search.
-3. Align the two lists in order:
+3. *(Superseded by #445: matching now pairs the k-th occurrence of each
+   signature in O(n + m), so reordered items keep their identity. See
+   `AUDIT.md`.)* Align the two lists in order:
    - **Fast path:** if the signature lists are identical, as at the root in
      all 31 renumbers, pair them up in order. That's O(n) with no extra
      memory.

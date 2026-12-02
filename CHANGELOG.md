@@ -2,6 +2,41 @@
 
 Newest first. Format and rules: AGENTS.md "CHANGELOG entries".
 
+## 2026-12-02, Claude Code (Claude Opus 5.5) — verify Codex's Global Menu fixes #452–#456
+
+Reviewed Codex's changes against my previous version, and reran everything: Release 9/9 with all 10 edge-case rows, 20 repeats, ASan/UBSan with LeakSanitizer (suite, Gemini's probes, Codex's probe) with 0 reports, and Codex's #448–#451 probe. The six new rows fail on my previous version. Timings match the previous round, and the two repos match. No new findings. At the user's request, #443–#456 were committed and pushed in both repos before a desktop review. Not installed by me; the user will run `install.sh` and restart plasmashell.
+
+## 2026-12-02, Codex (GPT-6) — fix Global Menu findings #452–#456
+
+Keep the post-open layout request when a Search prefetch answers first. Refresh an unchanged visible Search and retry transient errors on reopening without reviving the automatic retry loop. Preserve loaded or open folders when an empty folder's marker disappears and use matching sibling ID shifts for previously unopened folders. Added six regression rows and synced the standalone checkout. Release and ASan/UBSan with leak detection passed 9/9 each, and standalone passed 8/8. The working-tree fixes await live desktop review.
+
+## 2026-12-02, Codex (GPT-6) — audit Claude's Global Menu fixes #448–#451
+
+Verified the four original reproductions and opened five P2 follow-ups (#452–#456). They cover a different reply ordering, stale Search results after a renumber or transient failure, and two folder identity cases. Release and ASan/UBSan with leak detection passed 9/9 each, and standalone passed 8/8. The large-menu latency improvement held and peak RSS stayed at about 95 MiB. Claude's component changes and tests were reviewed as supplied.
+
+## 2026-12-02, Claude Code (Claude Opus 5.5) — fix Codex's Global Menu findings #448–#451
+
+`dbusmenuimporter.cpp`: renumbered submenus stay stale until applied (#448). Failed stale fetches are left to the next open (#449). In-flight fetches count only if issued after `opened` (#450). The submenu flag is back in item signatures, with a relaxed second pass for empty folders (#451). `appmenumodel.cpp`: Search fetches stale menus only when typing or opening, not on every menu update (#449). New `renumberEdgeCases` test. Codex's and Gemini's probes pass, and Release, ASan/UBSan and 20 repeats pass. Copied to the standalone repo (8/8). Not committed or installed; together with #443–#447, this waits for the user's install and review.
+
+## 2026-12-02, Codex (GPT-6) — audit Claude's Global Menu fixes #443–#447
+
+Reproduced the five original fixes and opened four P2 follow-ups. #448 and #450 cover refresh failures that can leave menus stale. #449 covers the new Search retry loop, and #451 covers a same-name command that gains a folder's submenu on reorder. Reversing 1,000 visible items took 23–26 ms wall time versus 5.29 s in a fresh baseline build. Release and ASan/UBSan passed 9/9 each, and standalone passed 8/8. The original probe suite had no LeakSanitizer reports. The audit used a private D-Bus and offscreen Qt. Component code and tests were reviewed as supplied.
+
+## 2026-12-01, Claude Code (Claude Opus 5.5) — fix Gemini's Global Menu findings #443–#447
+
+`dbusmenuimporter.{h,cpp}`: explicit loaded and in-flight tracking, so open headings and racing renumbers stay current (#443). Stale submenus are fetched after `opened`/`AboutToShow` and stay stale until applied (#444). O(n + m) occurrence matching, placement that skips outgoing actions, and batched visible updates (#445). "(Empty)" is owned by its submenu (#446), and malformed child IDs are ignored (#447). `appmenumodel.cpp`: `BatchMenu`-based imported menus, and Search fetches stale menus when opened. `batchmenu.h`: relayout only when changed. Tests and `localetest` updated. All of Gemini's probes pass. Worst cases went from 0.5–6 s to 15–28 ms. Same-order visible menus have the same wall time but use 0.15–0.8 ms more CPU. Copied to the standalone repo (8/8). Not committed or installed.
+
+## 2026-12-01, Antigravity (Gemini 4 Neon) — audit Global Menu Firefox fixes #440–#442 (#443–#447)
+
+Independently audited Claude Code's Global Menu Firefox fixes (`7e470d5`, `9bc1d2c`, `a3b9b37`; HEAD `5636bbd`) for correctness, accuracy, stability, performance, latency, CPU and memory usage (audit only, no component code changed; details in `AUDIT.md`). Release (`-Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor -Werror`, 0 warnings) passed CTest **9/9** and 20× repeat **40/40**; ASan/UBSan passed CTest **9/9** and all 10 adversarial probes with 0 sanitizer reports. Core `#440` rekeying, `#441` hidden lazy refresh (`1.0 GetLayout/renumber`, `0.373 ms` CPU at 500 items + 100 folders), and `#442` empty-folder handling work in the steady-state cases. Opened 5 findings (**#443–#447**: 3 P2, 2 P3):
+- **#443 (P2):** Open `FullView` headings (actions borrowed into `m_popupMenu`, leaving `m_ownedSubmenus->actions()` empty) and visible `"(Empty)"` folders permanently lose their refresh and stay stranded on dead pre-renumber IDs (even after close+reopen) when a renumber races an in-flight `GetLayout`.
+- **#444 (P2):** `slotMenuAboutToShow()` fetches a stale submenu *before* `opened`/`AboutToShow`, trapping refilled empty folders on `"(Empty)"`, and pops `m_staleSubmenus` before `GetLayout` succeeds so a transient error drops the stale flag permanently.
+- **#445 (P2):** `slotGetLayoutFinished()` mutates visible `QMenu`s one action at a time without batching and removes outdated actions after the insert loop, stalling the main thread for `483 ms` (`vis-300-reverse`), `3.39 s` (`vis-1000` single-item deletion), and `5.73 s` (`vis-1000-reverse`); on >500-item menus, `alignSignatures()`'s greedy fallback also locks on when 1 item moves end→front (`602/603` items destroyed, open `Work` folder slammed shut, `1.98 s`).
+- **#446 (P3):** `showEmptyPlaceholder()` parents `"(Empty)"` to `m_popupMenu` on open empty top-level headings, leaking 1 `QAction` child per app switch or retirement (`2 -> 41` over 40 switches).
+- **#447 (P3):** Malformed layouts with duplicate unknown IDs or child ID `0` pollute `m_actionForId[0]` and leak orphaned submenus in `rekeyRenumberedChildren()`.
+
+Evidence in `dev/build/global-menu-audit-440/` (gitignored). Limits: offscreen Qt + private D-Bus only; standalone repo parity outside workspace sandbox not checked. Next: claim `plasma`, fix `#443–#447` in `plasma/globalmenu/` (and sync to `platinum-global-menu`), then reinstall and verify live.
+
 ## 2026-12-01, Claude Code (Claude Opus 5.5) — fix #441: refresh only visible submenus after a renumber
 
 `dbusmenuimporter.cpp`: after a renumber, only visible, loading or waiting submenus (and parents of visible ones) are fetched right away. Hidden loaded ones are marked stale and fetched when opened or searched (new `refreshStaleMenus()`, called from `AppMenuModel` Search). Also fixed loaded submenus losing that status after a refresh raced with a renumber. Requests per renumber are now 1 regardless of loaded folders (committed code: 4 in the benchmark, 10–35 live). Tests and benchmark updated. Release, ASan/UBSan and 20 repeats pass, and the old importer fails the new check. Copied to the standalone repo (8/8). Installed at 23:09, and the user reviewed it on the desktop ("Looks good"). Committed and pushed in both repos at the user's request.
